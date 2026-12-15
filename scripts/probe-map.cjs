@@ -44,11 +44,14 @@ const story = (name) => `${BASE}/?story=${name}&mode=preview`;
   c = await center();
   await fling(c);
   await page.waitForTimeout(60);
-  // Medir y pulsar «Acercar» en la misma tarea, para que no se cuele un fotograma de inercia entre las dos cosas.
-  const before = await page.evaluate(() => {
-    const [x, y] = document.querySelector('button[aria-label="Oficina central"]').style.translate.split(' ').map(parseFloat);
+  // El `pointerdown` sobre «Acercar» frena la inercia. Se mide después de dos fotogramas, cuando React ya ha pintado la
+  // vista frenada: medir en la misma tarea leía la chincheta un fotograma atrasada en máquinas lentas (la CI). Si la
+  // inercia siguiera tras el `pointerdown`, la chincheta seguiría moviéndose y el zoom no caería donde se midió.
+  const before = await page.evaluate(async () => {
     const button = document.querySelector('button[aria-label="Acercar"]');
     button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse', isPrimary: true }));
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const [x, y] = document.querySelector('button[aria-label="Oficina central"]').style.translate.split(' ').map(parseFloat);
     button.click();
     return [x, y];
   });
