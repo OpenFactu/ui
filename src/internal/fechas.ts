@@ -15,20 +15,36 @@ import { esMessages } from '../i18n/messages';
 export const DIA_MS = 86400000;
 export const HORA_MS = 3600000;
 
+/**
+ * Texto ISO a `Date`. Una fecha sola (`2026-07-06`) es ese día en el huso local: `new Date('2026-07-06')` la lee como
+ * medianoche UTC, y en América (UTC−5) eso ya es el día 5. Con hora (`2026-07-06T09:30`, con o sin zona) se deja a
+ * `Date`, que sin zona ya la lee como local.
+ */
+export function deTextoIso(v: string): Date {
+  const solo = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v.trim());
+  return solo ? new Date(Number(solo[1]), Number(solo[2]) - 1, Number(solo[3])) : new Date(v);
+}
+
 /** Normaliza a mediodía del mismo día, acepte `Date` o texto ISO. */
 export function aFecha(v: Date | string): Date {
-  const d = v instanceof Date ? new Date(v.getTime()) : new Date(v);
+  const d = v instanceof Date ? new Date(v.getTime()) : deTextoIso(v);
   d.setHours(12, 0, 0, 0);
   return d;
 }
 
 /** Como {@link aFecha} pero conservando la hora: para calendarios con horas. */
 export function aInstante(v: Date | string): Date {
-  return v instanceof Date ? new Date(v.getTime()) : new Date(v);
+  return v instanceof Date ? new Date(v.getTime()) : deTextoIso(v);
 }
 
+/**
+ * Suma días de calendario conservando la hora de reloj: un evento de las 10:00 arrastrado al otro lado de un cambio
+ * de hora sigue a las 10:00. Sumar `n × 24 h` al instante lo dejaba a las 9:00 o a las 11:00.
+ */
 export function sumarDias(d: Date, n: number): Date {
-  return new Date(d.getTime() + n * DIA_MS);
+  const x = new Date(d.getTime());
+  x.setDate(x.getDate() + n);
+  return x;
 }
 
 export function sumarMinutos(d: Date, n: number): Date {

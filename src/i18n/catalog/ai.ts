@@ -41,6 +41,12 @@ export const ai = {
   proposedChanges: 'Cambios propuestos', acceptChanges: 'Aceptar cambios', discardChanges: 'Descartar', changesAccepted: 'Cambios aceptados', changesDiscarded: 'Cambios descartados',
   unchangedLines: 'líneas sin cambios', showUnchanged: 'Mostrar', addedLines: 'añadidas', removedLines: 'eliminadas', noResults: 'Los resultados aparecerán aquí',
   unsupportedFile: 'Archivo disponible para descargar', imageUnavailable: 'No se pudo cargar la imagen',
+  // Imágenes externas del Markdown: no se piden hasta que la persona lo dice.
+  loadImage: 'Cargar imagen', loadImageFrom: 'Cargar imagen de {host}', imageBlocked: 'Imagen externa no cargada',
+  // Scripts de la vista previa HTML.
+  scriptsOff: 'Los scripts de esta vista previa están desactivados.', scriptsOn: 'Los scripts de esta vista previa se están ejecutando.',
+  runScripts: 'Ejecutar scripts', stopScripts: 'Desactivar scripts',
+  previewNavigated: 'La vista previa intentó abrir otra página: se ha restablecido y sus scripts se han desactivado.',
   record: 'Grabar audio', pause: 'Pausar', resume: 'Continuar', finishRecording: 'Terminar grabación', useRecording: 'Usar grabación',
   recording: 'Grabando', recordingPaused: 'Grabación pausada', microphoneDenied: 'Permite el micrófono para grabar audio.',
   microphoneUnavailable: 'No se pudo acceder al micrófono.', recordingUnsupported: 'La grabación de audio no está disponible en este navegador.',

@@ -6,7 +6,9 @@ import { useInfiniteScroll } from '../hooks/useInfiniteScroll';
 import { cn } from '../utils';
 import { Checkbox } from './Checkbox';
 import { Pagination } from './Pagination';
-import { useContextMenu } from './ContextMenu';
+import { useContextMenu, type ContextMenuItem } from './ContextMenu';
+import { useGestures, type GestureBind } from '../gestures/useGestures';
+import { logicalKey, rovingNext } from '../internal/roving';
 import { Skeleton } from './Skeleton';
 import { Alert } from './Alert';
 import { Button } from './Button';
@@ -20,6 +22,7 @@ import { ColumnFilter, ColumnToggle, RowActionsCell, colKeyOf } from './table/pa
 import { TableCards } from './table/TableCards';
 import { TableToolbar } from './table/TableToolbar';
 import { useColumnLayout } from './table/useColumnLayout';
+import { arrangeColumns, declaredPins, togglePinned } from './table/pinning';
 import { useTableData } from './table/useTableData';
 import type { TableColumn, TableDensity, TableProps } from './table/types';
 
@@ -27,6 +30,11 @@ export type {
   RowAction, TableAggregate, TableBulkAction, TableColumn, TableColumnFilter, TableDensity, TableFilterOption, TableFilterValue, TableFilters,
   TableInfinite, TablePagination, TableProps, TableSort,
 } from './table/types';
+
+// `process` no existe en el navegador ni en los tipos de todos los proyectos: se declara solo lo que se lee.
+declare const process: { env?: { NODE_ENV?: string } } | undefined;
+const isProduction = () => { try { return typeof process !== 'undefined' && process?.env?.NODE_ENV === 'production'; } catch { return false; } };
+let warnedPositionalKeys = false;
 
 export function Table<T>(rawProps: TableProps<T>) {
   const {
@@ -63,6 +71,10 @@ export function Table<T>(rawProps: TableProps<T>) {
   onExpandedChange,
   rowActions,
   stickyFirstColumn = false,
+  pinnedColumns: pinnedColumnsProp,
+  defaultPinnedColumns,
+  onPinnedColumnsChange,
+  columnMenu = true,
   columnVisibility,
   onColumnVisibilityChange,
   showColumnToggle = false,
@@ -154,12 +166,20 @@ export function Table<T>(rawProps: TableProps<T>) {
     onColumnVisibilityChange?.(next);
   };
   const isColVisible = (col: TableColumn<T>) => visibility[colKeyOf(col)] !== false;
-  // Las fijadas a la izquierda van primero y las de la derecha al final; `stickyFirstColumn` fija la primera.
+  // ── Columnas fijadas — controladas o internas ──────────────────────────
+  // Las fijadas al inicio van primero (en el orden en que se fijaron) y las de `pin: 'right'` al final. Mientras nadie
+  // cambie nada, las de partida salen de `stickyFirstColumn` y `pin: 'left'` (siguen a las columnas si estas cambian).
   const visibleBase = columns.filter(isColVisible);
-  const pinOf = (col: TableColumn<T>, index: number) => col.pin ?? (stickyFirstColumn && index === 0 ? 'left' : undefined);
-  const pinnedLeft = visibleBase.filter((c, i) => pinOf(c, i) === 'left');
-  const pinnedRight = visibleBase.filter((c, i) => pinOf(c, i) === 'right');
-  const visibleColumns = [...pinnedLeft, ...visibleBase.filter((c, i) => !pinOf(c, i)), ...pinnedRight];
+  const pinOfCol = (col: TableColumn<T>) => col.pin;
+  const [internalPinned, setInternalPinned] = React.useState<string[] | null>(defaultPinnedColumns ?? null);
+  const pinned = pinnedColumnsProp ?? internalPinned ?? declaredPins(visibleBase, colKeyOf, stickyFirstColumn, pinOfCol);
+  const setPinned = (next: string[]) => {
+    if (pinnedColumnsProp === undefined) setInternalPinned(next);
+    onPinnedColumnsChange?.(next);
+  };
+  const arranged = arrangeColumns(visibleBase, colKeyOf, pinned, pinOfCol);
+  const visibleColumns = arranged.columns;
+  const pinnedKeys = new Set(visibleColumns.slice(0, arranged.start).map(colKeyOf));
 
   const {
     filters, setFilters, setFilter, search, setSearch, valueOf, filterableColumns, activeFilterColumns, filteredData,
@@ -198,7 +218,6 @@ export function Table<T>(rawProps: TableProps<T>) {
   const [internalSelected, setInternalSelected] = React.useState<Set<string | number>>(
     () => new Set(),
   );
-  const selected = selectedKeys ?? internalSelected;
   const setSelected = (next: Set<string | number>) => {
     if (selectedKeys === undefined) setInternalSelected(next);
     onSelectionChange?.(next);
@@ -214,6 +233,34 @@ export function Table<T>(rawProps: TableProps<T>) {
     },
     [rowKey, sourceIndices],
   );
+
+  // La selección interna olvida las filas que ya no están (borradas, recargadas): si no, la barra contaba filas que no
+  // existen. Solo cuando la tabla tiene todos los datos: con paginación o filtros en el servidor, `data` es una página
+  // y las elegidas en otras siguen valiendo. Tampoco mientras carga, que `data` puede venir vacía un momento.
+  const pruneSelection = selectedKeys === undefined && !serverMode && filterMode === 'client' && !isLoading && !isRefreshing;
+  const liveInternalSelected = React.useMemo(() => {
+    if (!pruneSelection || internalSelected.size === 0) return internalSelected;
+    const present = new Set(data.map((item, index) => getKey(item, index)));
+    for (const key of internalSelected) if (!present.has(key)) return new Set([...internalSelected].filter((k) => present.has(k)));
+    return internalSelected;
+  }, [pruneSelection, internalSelected, data, getKey]);
+  React.useEffect(() => {
+    if (liveInternalSelected === internalSelected) return;
+    setInternalSelected(liveInternalSelected);
+    onSelectionChange?.(liveInternalSelected);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [liveInternalSelected]);
+  const selected = selectedKeys ?? liveInternalSelected;
+
+  // Sin `rowKey` ni `id`, la clave es la posición en `data`: al borrar o insertar una fila, la selección y la expansión
+  // pasan a la vecina. Se avisa una vez en desarrollo.
+  React.useEffect(() => {
+    if (warnedPositionalKeys || rowKey || !(selectable || renderExpanded) || isProduction() || typeof console === 'undefined') return;
+    if (data.some((item) => (item as { id?: unknown } | null)?.id == null)) {
+      warnedPositionalKeys = true;
+      console.warn('[@openfactu/ui] Table: filas sin `id` ni `rowKey`. La selección y la expansión usan la posición en `data` y se corren a otra fila al borrar o insertar. Pasa `rowKey` con una identidad estable.');
+    }
+  }, [rowKey, selectable, renderExpanded, data]);
 
   const pageKeys = React.useMemo(
     () => pagedData.flatMap((item, index) => isRowSelectable && !isRowSelectable(item) ? [] : [getKey(item, index)]),
@@ -257,6 +304,87 @@ export function Table<T>(rawProps: TableProps<T>) {
   // ── Acciones por fila (menú contextual) ───────────────────────────────
   const { contextMenu, openContextMenu } = useContextMenu();
 
+  // ── Menú de la cabecera: fijar/soltar y ocultar columna ───────────────
+  // Se abre con clic derecho, manteniendo pulsado en táctil o con Mayús+F10 / la tecla de menú desde la cabecera.
+  const headerMenu = useContextMenu();
+  // Marca de las opciones de ESTE menú: para llevarles el foco sin tropezar con otro menú montado en la página.
+  const columnMenuMarker = `k-colmenu-${React.useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const headerMenuOpenedAt = React.useRef(0);
+  const headerMenuReturn = React.useRef<HTMLElement | null>(null);
+  const columnMenuItems = (col: TableColumn<T>): ContextMenuItem[] => {
+    const key = colKeyOf(col);
+    const isPinned = pinnedKeys.has(key);
+    const items: ContextMenuItem[] = [{
+      label: isPinned ? t.unpinColumn : t.pinColumn,
+      icon: <UiIcon slot={isPinned ? 'pin-off' : 'pin'} size={14} />,
+      onClick: () => setPinned(togglePinned(pinned, key)),
+    }];
+    if (showColumnToggle) {
+      items.push({
+        label: t.hideColumn,
+        icon: <UiIcon slot="eye-off" size={14} />,
+        disabled: visibleBase.length <= 1,
+        onClick: () => setVisibility({ ...visibility, [key]: false }),
+      });
+    }
+    return items;
+  };
+  const openColumnMenu = (at: React.MouseEvent | { x: number; y: number }, col: TableColumn<T>, header: HTMLElement | null, focusMenu = false) => {
+    // Un mismo gesto puede llegar dos veces (mantener pulsado y el `contextmenu` del navegador; la tecla de menú y su
+    // `contextmenu`): solo cuenta el primero.
+    const now = performance.now();
+    if (now - headerMenuOpenedAt.current < 600) { if ('preventDefault' in at) at.preventDefault(); return; }
+    headerMenuOpenedAt.current = now;
+    headerMenuReturn.current = header;
+    headerMenu.openContextMenu(at, columnMenuItems(col), { itemClassName: columnMenuMarker });
+    if (focusMenu) requestAnimationFrame(() => document.querySelector<HTMLElement>(`.${columnMenuMarker}:not([disabled])`)?.focus());
+  };
+  // Al cerrarse, el foco vuelve a la cabecera si se ha quedado en el aire (Escape, clic fuera tras abrir con teclado).
+  const headerMenuOpen = headerMenu.contextMenu !== null;
+  React.useEffect(() => {
+    if (headerMenuOpen) return;
+    const header = headerMenuReturn.current;
+    headerMenuReturn.current = null;
+    if (header?.isConnected && (!document.activeElement || document.activeElement === document.body)) header.focus();
+  }, [headerMenuOpen]);
+  /** Tras mantener pulsado, el dedo al levantarse «pulsa» la cabecera: ese clic no debe ordenar ni abrir el filtro. */
+  const suppressHeaderClickUntil = React.useRef(0);
+  const headerGestures = useGestures({
+    disabled: !columnMenu,
+    // El asa de ancho arrastra; el resto de la cabecera (también el botón de ordenar) admite mantener pulsado.
+    ignore: '[data-k-resize], input, label',
+    onLongPress: (gesture) => {
+      const th = document.elementFromPoint(gesture.origin.x, gesture.origin.y)?.closest<HTMLElement>('th[data-col-key]');
+      const col = th && visibleColumns.find((c) => colKeyOf(c) === th.dataset.colKey);
+      if (!th || !col) return;
+      suppressHeaderClickUntil.current = performance.now() + 800;
+      openColumnMenu({ x: gesture.point.x, y: gesture.point.y }, col, null);
+    },
+  });
+  // Lo que pasa en un portal abierto desde la cabecera (el panel de un filtro, su hoja en móvil) sube por React hasta
+  // aquí: los gestos solo cuentan si el puntero está de verdad dentro de la cabecera.
+  const headerBind = React.useMemo(() => {
+    const out: Record<string, (event: React.SyntheticEvent<HTMLElement>) => void> = {};
+    for (const [name, handler] of Object.entries(headerGestures.bind) as [string, (event: React.SyntheticEvent<HTMLElement>) => void][]) {
+      out[name] = (event) => { if (event.currentTarget.contains(event.target as Node)) handler(event); };
+    }
+    return out as unknown as GestureBind;
+  }, [headerGestures.bind]);
+
+  // ── Foco de la cabecera: una sola parada de Tab y ←/→ entre columnas ──
+  // Cada columna se enfoca por su botón de ordenar o, si no tiene y hay menú, por la propia celda. Solo una está en
+  // el recorrido con Tab; las flechas (e Inicio/Fin) pasan de una a otra.
+  const headerStops = visibleColumns.filter((col) => col.sortable || columnMenu).map(colKeyOf);
+  const [headerStopState, setHeaderStop] = React.useState<string | null>(null);
+  const headerStop = headerStopState !== null && headerStops.includes(headerStopState) ? headerStopState : headerStops[0] ?? null;
+  const headerHintId = `${columnMenuMarker}-hint`;
+  const focusHeaderStop = (key: string) => {
+    setHeaderStop(key);
+    const th = headerRowRef.current?.querySelector<HTMLElement>(`th[data-col-key="${CSS.escape(key)}"]`);
+    (th?.querySelector<HTMLElement>('[data-k-header-stop]') ?? th)?.focus();
+  };
+  const isHeaderStop = (th: HTMLElement, target: HTMLElement) => target === th || (target.hasAttribute('data-k-header-stop') && th.contains(target));
+
   const hasExpand = !!renderExpanded;
   const hasTrailing = !!rowActions || showColumnToggle;
   const leadingCount = (selectable ? 1 : 0) + (hasExpand ? 1 : 0);
@@ -264,8 +392,9 @@ export function Table<T>(rawProps: TableProps<T>) {
     visibleColumns.length + (selectable ? 1 : 0) + (hasExpand ? 1 : 0) + (hasTrailing ? 1 : 0);
   const { colWidths, resizingRef, startResize, headerRowRef, scrollerRef, overflow, measureOverflow, stickyCellStyle, stickyCellClass } = useColumnLayout({
     columnCount: visibleColumns.length,
-    pinnedStart: pinnedLeft.length,
-    pinnedEnd: pinnedRight.length,
+    pinnedStart: arranged.start,
+    pinnedEnd: arranged.end,
+    columnOrder: visibleColumns.map(colKeyOf).join('\u0000'),
     leadingCount,
     hasTrailing,
     totalCols,
@@ -331,11 +460,14 @@ export function Table<T>(rawProps: TableProps<T>) {
     [bulkActions, sortedData, isRowSelectable, getKey],
   );
   const canSelectAll = Boolean(pagination) && !serverMode && allSelected && allFilteredKeys.length > pageKeys.length && !allFilteredKeys.every((k) => selected.has(k));
+  // Con todos los datos en la tabla, se cuentan las filas elegidas que existen (una selección controlada puede traer
+  // claves viejas); con paginación o filtros en el servidor, las claves, que incluyen las de otras páginas.
+  const selectedCount = serverMode || filterMode === 'server' ? selected.size : selectedRows.length;
   const bulkBar = selectable && bulkActions && (
     <SelectionBar
-      count={selected.size}
+      count={selectedCount}
       countLabel={(n) => format(t.selected, { count: n })}
-      actions={selected.size ? bulkActions(selectedRows) : []}
+      actions={selectedCount ? bulkActions(selectedRows) : []}
       onClear={() => setSelected(new Set())}
       selectAll={canSelectAll ? { total: allFilteredKeys.length, label: format(t.selectAll, { total: allFilteredKeys.length }), onSelect: () => setSelected(new Set([...selected, ...allFilteredKeys])) } : undefined}
     />
@@ -429,12 +561,19 @@ export function Table<T>(rawProps: TableProps<T>) {
           className={cn(
             // min-w para móvil: si la tabla tiene varias columnas no caben en
             // pantalla pequeña → scroll horizontal del wrapper (overflow-auto).
-            'w-full leading-tight text-start border-collapse font-sans min-w-[720px] sm:min-w-full',
+            'w-full leading-tight text-start font-sans min-w-[720px] sm:min-w-full',
             cellText,
           )}
         >
-          <thead className={cn(
-            'bg-[var(--bg-card,#ffffff)] sticky top-0 z-[3] border-b border-[var(--border-default,#e2e8f0)]',
+          <thead
+            {...(columnMenu ? headerBind : undefined)}
+            style={columnMenu ? headerGestures.style : undefined}
+            onClickCapture={(e) => {
+              if (!e.currentTarget.contains(e.target as Node)) return;
+              if (performance.now() < suppressHeaderClickUntil.current) { e.preventDefault(); e.stopPropagation(); }
+            }}
+            className={cn(
+            'bg-[var(--bg-card,#ffffff)] sticky top-0 z-[3]',
             headerVariant === 'muted' && 'bg-[var(--bg-muted,#f8fafc)] [&_th]:bg-[var(--bg-muted,#f8fafc)]',
             variant === 'grid' && '[&_th+th]:border-s [&_th+th]:border-[var(--border-default,#e2e8f0)]',
           )}>
@@ -474,10 +613,39 @@ export function Table<T>(rawProps: TableProps<T>) {
                 const cellIdx = leadingCount + idx;
                 const width = colWidths[colKey] ?? col.width;
                 const HeaderContent = isSortable ? 'button' : 'span';
+                const isPinned = pinnedKeys.has(colKey);
+                // Sin botón de ordenar, la cabecera se enfoca sola para poder abrir su menú con el teclado.
+                const focusableHeader = columnMenu && !isSortable;
+                const stopTabIndex = colKey === headerStop ? 0 : -1;
                 return (
                   <th
                     key={colKey}
                     scope="col"
+                    data-col-key={colKey}
+                    data-pinned={isPinned || undefined}
+                    tabIndex={focusableHeader ? stopTabIndex : undefined}
+                    aria-describedby={focusableHeader ? headerHintId : undefined}
+                    onFocus={(e) => { if (isHeaderStop(e.currentTarget, e.target as HTMLElement)) setHeaderStop(colKey); }}
+                    onContextMenu={columnMenu ? (e) => {
+                      // Un clic derecho en el panel del filtro (un portal) llega aquí por React: ese no es de la cabecera.
+                      if (!e.currentTarget.contains(e.target as Node)) return;
+                      openColumnMenu(e, col, e.currentTarget);
+                    } : undefined}
+                    onKeyDown={(e) => {
+                      const target = e.target as HTMLElement;
+                      if (!e.currentTarget.contains(target)) return;
+                      if (columnMenu && (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10'))) {
+                        e.preventDefault();
+                        const r = e.currentTarget.getBoundingClientRect();
+                        openColumnMenu({ x: r.left, y: r.bottom }, col, target, true);
+                        return;
+                      }
+                      if (!isHeaderStop(e.currentTarget, target)) return;
+                      const next = rovingNext(logicalKey(e), headerStops.map((_, i) => i), headerStops.indexOf(colKey), { axis: 'horizontal' });
+                      if (next === null) return;
+                      e.preventDefault();
+                      focusHeaderStop(headerStops[next]);
+                    }}
                     aria-sort={isSortable ? dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : 'none' : undefined}
                     style={{
                       width,
@@ -497,12 +665,16 @@ export function Table<T>(rawProps: TableProps<T>) {
                         'cursor-pointer hover:text-accent dark:hover:text-accent transition-colors',
                       isSorted && 'text-accent dark:text-accent',
                       stickyCellClass(cellIdx, false),
+                      focusableHeader && 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
                       col.className,
                       headerClassName?.(col),
                     )}
                   >
                     <HeaderContent
                       type={isSortable ? 'button' : undefined}
+                      tabIndex={isSortable ? stopTabIndex : undefined}
+                      data-k-header-stop={isSortable ? '' : undefined}
+                      aria-describedby={isSortable && columnMenu ? headerHintId : undefined}
                       onClick={isSortable ? () => { if (!resizingRef.current) toggleSort(colKey); } : undefined}
                       className={cn(
                         'inline-flex items-center gap-1 uppercase',
@@ -510,7 +682,9 @@ export function Table<T>(rawProps: TableProps<T>) {
                         col.align === 'right' && (col.filter ? 'justify-end' : 'justify-end w-full'),
                       )}
                     >
+                      {isPinned && <UiIcon slot="pin" size={10} aria-hidden="true" className="k-table-pin shrink-0" />}
                       {renderHeader ? renderHeader(col, col.header) : col.header}
+                      {isPinned && <span className="sr-only"> {t.pinnedColumn}</span>}
                       {isSortable && (
                         <svg
                           className="shrink-0 opacity-60"
@@ -537,6 +711,7 @@ export function Table<T>(rawProps: TableProps<T>) {
                     )}
                     {resizableColumns && (
                       <span
+                        data-k-resize=""
                         onPointerDown={(e) => startResize(e, colKey)}
                         onClick={(e) => e.stopPropagation()}
                         className="absolute end-0 top-0 h-full w-1 cursor-col-resize hover:bg-accent transition-colors"
@@ -566,7 +741,6 @@ export function Table<T>(rawProps: TableProps<T>) {
                   key={`skeleton-${rowIdx}`}
                   aria-hidden="true"
                   style={{ animation: `k-row-in calc(0.45s * var(--k-motion, 1)) ease-out calc(${Math.min(rowIdx * 15, 300)}ms * var(--k-motion, 1)) both` }}
-                  className="border-b border-[var(--border-subtle,#f1f5f9)] last:border-b-0"
                 >
                   {selectable && (
                     <td className={cn(cellPad, 'w-8')}>
@@ -681,7 +855,7 @@ export function Table<T>(rawProps: TableProps<T>) {
                         animation: `k-row-in calc(0.45s * var(--k-motion, 1)) ease-out calc(${animDelay}ms * var(--k-motion, 1)) both`,
                       }}
                       className={cn(
-                        'group transition-all duration-200 border-b border-[var(--border-subtle,#f1f5f9)] last:border-b-0',
+                        'group transition-all duration-200',
                         isRowSelected
                           ? 'k-table-row-selected'
                           : cn(striped && 'bg-[var(--bg-muted,#f8fafc)]', 'hover:bg-[var(--bg-hover)]'),
@@ -780,7 +954,7 @@ export function Table<T>(rawProps: TableProps<T>) {
                       )}
                     </tr>
                     {hasExpand && isExpanded && (
-                      <tr className="border-b border-[var(--border-subtle,#f1f5f9)] last:border-b-0 bg-[var(--bg-muted)]">
+                      <tr className="bg-[var(--bg-muted)]">
                         <td colSpan={totalCols} className={cn(cellPad, 'py-3')}>
                           {renderExpanded(item)}
                         </td>
@@ -791,7 +965,7 @@ export function Table<T>(rawProps: TableProps<T>) {
               })
             )}
             {appendRow && !isLoading && !blockingError && (
-              <tr className="border-t border-[var(--border-subtle,#f1f5f9)]">
+              <tr>
                 <td colSpan={totalCols} className="p-0">
                   {appendRow}
                 </td>
@@ -806,7 +980,7 @@ export function Table<T>(rawProps: TableProps<T>) {
             )}
           </tbody>
           {hasSummary && (
-            <tfoot className={cn('k-table-foot border-t-2 border-[var(--border-default,#e2e8f0)]', maxHeight !== undefined && 'k-table-foot-sticky')}>
+            <tfoot className={cn('k-table-foot', maxHeight !== undefined && 'k-table-foot-sticky')}>
               <tr>
                 {selectable && <td className={cn(cellPad, stickyCellClass(0, false))} style={stickyCellStyle(0)} />}
                 {hasExpand && <td className={cn(cellPad, stickyCellClass(selectable ? 1 : 0, false))} style={stickyCellStyle(selectable ? 1 : 0)} />}
@@ -865,6 +1039,8 @@ export function Table<T>(rawProps: TableProps<T>) {
       )}
       {bulkBar}
       {contextMenu}
+      {headerMenu.contextMenu}
+      {columnMenu && <span id={headerHintId} hidden>{t.columnMenuHint}</span>}
     </div>
   );
 }

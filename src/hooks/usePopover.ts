@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterNextPaint, exitDelay } from '../motion/dom';
 import { useEscapeStack } from '../internal/escapeStack';
+import { movedBeyondTap } from '../internal/backdrop';
 
 export type PopoverPlacement = 'top' | 'bottom' | 'left' | 'right';
 
@@ -199,22 +200,48 @@ export function usePopover<A extends HTMLElement = HTMLElement>(
       else compute();
     };
     const handleResize = () => compute();
-    const handleMouseDown = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (anchorRef.current?.contains(target) || popoverRef.current?.contains(target)) return;
+    const isOutside = (target: EventTarget | null) => {
+      if (!(target instanceof Node)) return false;
+      if (anchorRef.current?.contains(target) || popoverRef.current?.contains(target)) return false;
       // Un popover abierto desde dentro de este (un selector de fechas en un filtro) vive en otro portal: pulsar en
       // él no es pulsar fuera.
-      if (target instanceof Element && target.closest('[data-role="pop"]')) return;
+      return !(target instanceof Element && target.closest('[data-role="pop"]'));
+    };
+    // Con ratón o lápiz, cierra al bajar. Con el dedo, solo con un toque (subir sin haberse movido): si el dedo arrastra
+    // es un scroll, y con `reposition` el popover debe seguir a su disparador, no cerrarse. Sin `mousedown`, porque en
+    // un iPad (≥ 768 px, donde se usa el popover y no la hoja) un toque en una zona sin nada interactivo puede no
+    // generarlo, y el popover no se cerraba.
+    let tap: { id: number; x: number; y: number } | null = null;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (!isOutside(event.target)) return;
+      if (event.pointerType === 'touch') { tap = { id: event.pointerId, x: event.clientX, y: event.clientY }; return; }
       onClose();
     };
+    const handlePointerMove = (event: PointerEvent) => {
+      if (tap && tap.id === event.pointerId && movedBeyondTap(tap.x, tap.y, event.clientX, event.clientY)) tap = null;
+    };
+    const handlePointerUp = (event: PointerEvent) => {
+      if (!tap || tap.id !== event.pointerId) return;
+      const moved = movedBeyondTap(tap.x, tap.y, event.clientX, event.clientY);
+      tap = null;
+      if (!moved) onClose();
+    };
+    // El navegador cancela el puntero cuando el toque se convierte en scroll.
+    const handlePointerCancel = (event: PointerEvent) => { if (tap?.id === event.pointerId) tap = null; };
 
     window.addEventListener('scroll', handleScroll, { capture: true, passive: true });
     window.addEventListener('resize', handleResize);
-    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('pointermove', handlePointerMove, { passive: true });
+    document.addEventListener('pointerup', handlePointerUp);
+    document.addEventListener('pointercancel', handlePointerCancel);
     return () => {
       window.removeEventListener('scroll', handleScroll, { capture: true });
       window.removeEventListener('resize', handleResize);
-      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('pointermove', handlePointerMove);
+      document.removeEventListener('pointerup', handlePointerUp);
+      document.removeEventListener('pointercancel', handlePointerCancel);
     };
   }, [open, scrollStrategy, onClose, compute]);
 

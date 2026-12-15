@@ -86,8 +86,33 @@ export function springAt(t: number, config: SpringConfig, d0: number, v0 = 0): S
   return { value: C1 * e1 + C2 * e2, velocity: r1 * C1 * e1 + r2 * C2 * e2 };
 }
 
-const MAX_SETTLE = 10;
+/**
+ * Lo más que puede durar un muelle, en segundos (sin escalar por la velocidad del tema). La curva CSS se corta aquí y
+ * los muelles de JS (`useSpring`, `animate`) se plantan en el destino al llegar, aunque sigan oscilando: así una física
+ * absurda nunca deja un rAF girando para siempre ni una promesa `finished` sin resolver.
+ */
+export const MAX_SETTLE = 10;
 const STEP = 1 / 240;
+
+/** Fracción del recorrido a la que tiene que haber decaído la oscilación al llegar a {@link MAX_SETTLE}. */
+const SETTLE_FLOOR = 0.001;
+
+/**
+ * Amortiguación mínima para una masa dada: la que hace que la envolvente caiga por debajo del 0,1 % del recorrido en
+ * {@link MAX_SETTLE} (e^(−c/2m · t) = 0,001). Con menos, el muelle no se para nunca a la vista (con 0, jamás).
+ */
+export const minDamping = (mass = 1): number => (2 * mass * Math.log(1 / SETTLE_FLOOR)) / MAX_SETTLE;
+
+/**
+ * La misma física, pero que termina: rigidez y masa positivas y finitas, y la amortiguación como poco
+ * {@link minDamping}. Lo usan los muelles de JS, la curva CSS y el tema, para que todos se muevan igual.
+ */
+export function settleableSpring({ stiffness, damping, mass = 1 }: SpringConfig): Required<SpringConfig> {
+  const m = Number.isFinite(mass) && mass > 0 ? mass : 1;
+  const k = Number.isFinite(stiffness) && stiffness > 0 ? stiffness : 100;
+  const c = Number.isFinite(damping) ? damping : 0;
+  return { stiffness: k, damping: Math.max(c, minDamping(m)), mass: m };
+}
 
 /**
  * Cuánto tarda en quedarse quieto (s): el último instante en que el desplazamiento
@@ -148,7 +173,8 @@ export interface SpringCss {
  * La curva del muelle como `linear()` de CSS: la transición deja de ser una curva
  * inventada y sigue la física (incluido el rebote), sin JavaScript por fotograma.
  */
-export function springToLinear(config: SpringConfig, tolerance = 0.0025): SpringCss {
+export function springToLinear(input: SpringConfig, tolerance = 0.0025): SpringCss {
+  const config = settleableSpring(input);
   const settle = springSettleTime(config, -1, 0, CSS_PRECISION);
   const samples = 240;
   const points: Array<[number, number]> = [];
@@ -181,8 +207,9 @@ export function springToCubic(config: SpringConfig): string {
 
 /** Parámetros «k c m» tal como se emiten en las variables del tema, para leerlos desde JS. */
 export const springToParams = ({ stiffness, damping, mass = 1 }: SpringConfig) => `${round(stiffness, 3)} ${round(damping, 3)} ${round(mass, 3)}`;
+/** Lee «k c m». Una amortiguación por debajo de {@link minDamping} (0, negativa) se sube a ese mínimo para que pare. */
 export function parseSpringParams(text: string | null | undefined): Required<SpringConfig> | null {
   const parts = (text ?? '').trim().split(/\s+/).map(Number);
-  if (parts.length < 2 || parts.some(n => !Number.isFinite(n)) || parts[0] <= 0 || parts[1] < 0) return null;
-  return { stiffness: parts[0], damping: parts[1], mass: parts[2] > 0 ? parts[2] : 1 };
+  if (parts.length < 2 || parts.some(n => !Number.isFinite(n)) || parts[0] <= 0) return null;
+  return settleableSpring({ stiffness: parts[0], damping: parts[1], mass: parts[2] > 0 ? parts[2] : 1 });
 }

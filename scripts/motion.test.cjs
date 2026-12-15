@@ -250,3 +250,36 @@ test('bounce is visible but bounded: overshoot grows by character and the tail s
     assert.ok(css.duration < 1500, `${id}.${role} lasts ${css.duration} ms`);
   }
 });
+
+// ── Muelles que no se paran (0.7.2) ────────────────────────────────────────
+test('damping 0 (or below the minimum) is raised so the spring settles inside MAX_SETTLE', () => {
+  assert.equal(sp.MAX_SETTLE, 10);
+  const min = sp.minDamping(1);
+  close(Math.exp((-min / 2) * sp.MAX_SETTLE), 0.001, 1e-9, 'the envelope is down to 0.1 % at MAX_SETTLE');
+  assert.equal(sp.settleableSpring({ stiffness: 300, damping: 0 }).damping, min);
+  assert.equal(sp.settleableSpring({ stiffness: 300, damping: -5, mass: 2 }).damping, sp.minDamping(2));
+  assert.deepEqual(sp.settleableSpring({ stiffness: 300, damping: 20 }), { stiffness: 300, damping: 20, mass: 1 }, 'sane physics untouched');
+  assert.deepEqual(sp.settleableSpring({ stiffness: Number.NaN, damping: Infinity, mass: 0 }), { stiffness: 100, damping: min, mass: 1 });
+  // La lectura del tema también: «k 0 m» ya no da un muelle eterno; una rigidez no positiva sigue sin valer.
+  assert.equal(sp.parseSpringParams('400 0 1').damping, min);
+  assert.equal(sp.parseSpringParams('400 -3').damping, min);
+  assert.equal(sp.parseSpringParams('0 10 1'), null);
+  const css = sp.springToLinear({ stiffness: 400, damping: 0 });
+  assert.ok(css.duration <= sp.MAX_SETTLE * 1000, `${css.duration} ms`);
+  assert.match(css.easing, /, 1\)$/);
+});
+
+test('a theme with damping 0 is accepted with a warning and resolves to a spring that stops', () => {
+  const colors = { primary: '#10223f', accent: '#2f6fed' };
+  const result = validateTheme({ colors, motion: { springs: { enter: { stiffness: 300, damping: 0 } } } });
+  assert.equal(result.ok, true);
+  assert.ok(result.issues.some(issue => issue.level === 'warning' && issue.field === 'motion.springs.enter' && /se subirá/.test(issue.message)));
+  const enter = resolveTheme({ motion: { springs: { enter: { stiffness: 300, damping: 0 } } } }).motion.springs.enter;
+  assert.equal(enter.damping, sp.minDamping(1));
+  assert.equal(sp.parseSpringParams(themeToCssVars(resolveTheme({ motion: { springs: { enter: { stiffness: 300, damping: 0 } } } }))['--k-spring-enter-params']).damping, Number(sp.minDamping(1).toFixed(3)));
+});
+
+test('even the bounciest spring curve survives the theme safety filter', () => {
+  const vars = themeToCssVars(resolveTheme({ motion: { springs: { pop: { stiffness: 2000, damping: 0 } } } }));
+  assert.match(vars['--k-spring-pop'], /^linear\(0, .*, 1\)$/);
+});

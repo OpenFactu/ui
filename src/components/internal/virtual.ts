@@ -38,3 +38,24 @@ export function scrollOffsetFor(offsets: Float64Array, index: number, viewport: 
   if (bottom > current + viewport) return bottom - viewport;
   return current;
 }
+
+/**
+ * Clave con la que se guarda la altura medida de una fila: el texto de su `key`, que es como React compara las claves
+ * (`1` y `'1'` son la misma fila para él). Las mediciones se leen del DOM (`data-vkey`, siempre texto); convertir ese
+ * texto otra vez en número hacía que una clave `'42'` no encontrara nunca su altura y que `''` se confundiera con `0`.
+ */
+export const heightKey = (key: string | number | bigint): string => String(key);
+
+/**
+ * Añade alturas medidas. Devuelve el mismo mapa si nada cambia (para no repintar). Un 0 no se guarda: es una fila que
+ * acaba de desmontarse o una lista oculta, no su altura.
+ */
+export function mergeHeights(prev: ReadonlyMap<string, number>, batch: Iterable<readonly [string, number]>): ReadonlyMap<string, number> {
+  let next: Map<string, number> | null = null;
+  for (const [key, height] of batch) {
+    if (!(height > 0) || (next ?? prev).get(key) === height) continue;
+    next ??= new Map(prev);
+    next.set(key, height);
+  }
+  return next ?? prev;
+}

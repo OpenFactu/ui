@@ -68,6 +68,7 @@ export const ICON_ALIASES: Record<IconSlot, readonly string[]> = {
   pause: ['Pause', 'PauseFill'],
   pencil: ['Pencil', 'PencilSimple', 'PencilLine', 'Edit', 'Edit2', 'Pen'],
   pin: ['Pin', 'PushPin', 'Pushpin', 'MapPin'],
+  'pin-off': ['PinOff', 'PushPinSlash', 'PushPinSimpleSlash', 'PinSlash'],
   play: ['Play', 'PlayArrow', 'PlayFill'],
   plus: ['Plus', 'PlusLg', 'Add'],
   'redo-2': ['Redo2', 'ArrowUUpRight', 'ArrowUturnRight', 'Redo', 'ArrowClockwise'],

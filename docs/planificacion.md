@@ -35,7 +35,8 @@ Al soltar, la copia vuela hasta su hueco y las demás tarjetas se apartan con el
   - **Búsqueda y filtros:** buscador (`searchable`) que ignora acentos. Filtros por columna (`filter`: `text`, `select`, `range` o `date-range`) con chips de los activos. En móvil, los filtros van en la barra.
   - **Densidad:** selector con `densityToggle`.
   - **Acciones en lote:** `bulkActions` muestra una barra flotante con el recuento y «Seleccionar las N».
-  - **Columnas fijas:** `pin: 'left' | 'right'`, con sombra solo cuando hay contenido debajo.
+  - **Columnas fijas:** `pin: 'left' | 'right'`, con sombra solo cuando hay contenido debajo. Clic derecho en una cabecera (mantener pulsado en táctil, Mayús+F10 o la tecla de menú con el foco en ella) abre su menú: «Fijar columna» / «Soltar columna» y, con `showColumnToggle`, «Ocultar columna». Las fijadas van al principio en el orden en que se fijaron, con un icono en la cabecera. Se controlan con `pinnedColumns` / `defaultPinnedColumns` / `onPinnedColumnsChange` (claves como las de `columnVisibility`); `stickyFirstColumn` y `pin: 'left'` son las de partida. `columnMenu={false}` quita el menú (también con `ComponentDefaults`).
+  - **Selección:** sin `rowKey` ni `id`, la clave de cada fila es su posición en `data` y borrar o insertar filas corre la selección a la vecina (en desarrollo se avisa por consola). La selección interna olvida las filas que ya no están.
   - **Totales:** `aggregate` (`sum`, `avg`, `min`, `max`, `count` o una función) calcula el pie sobre todas las filas filtradas.
   - **Paginación:** con números de página.
 - **`DropdownMenu` con `aria-label`:** cuando el disparador es solo un icono, para no meter un `<button>` dentro de otro.

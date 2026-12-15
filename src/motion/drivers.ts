@@ -1,4 +1,4 @@
-import { springAt, type SpringConfig } from './spring';
+import { MAX_SETTLE, settleableSpring, springAt, type SpringConfig } from './spring';
 
 export interface DriverState {
   value: number;
@@ -59,8 +59,11 @@ export function springDriver({ from, to, velocity = 0, config, restDelta, restSp
   const span = Math.abs(to - from) || Math.abs(velocity) / 10 || 1;
   const delta = restDelta ?? span * 0.001;
   const speed = restSpeed ?? span * 0.01;
+  const physics = settleableSpring(config);
   return (elapsed) => {
-    const state = springAt(elapsed, config, from - to, velocity);
+    // Tope duro: pase lo que pase con la física, a los MAX_SETTLE segundos se planta en el destino y termina.
+    if (elapsed >= MAX_SETTLE) return { value: to, velocity: 0, done: true };
+    const state = springAt(elapsed, physics, from - to, velocity);
     if (Math.abs(state.value) < delta && Math.abs(state.velocity) < speed) return { value: to, velocity: 0, done: true };
     return { value: to + state.value, velocity: state.velocity, done: false };
   };

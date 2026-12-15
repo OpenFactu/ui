@@ -6,7 +6,7 @@ import { UiIcon } from '../icons';
 import { cn } from '../utils';
 import { Collapse } from './Collapse';
 import { Spinner } from './Spinner';
-import { checkStates, filterTree, isExpandable, toggleChecked, visibleNodes, type CheckState, type TreeNode } from './internal/tree';
+import { checkStates, effectiveExpanded, filterTree, isExpandable, toggleChecked, visibleNodes, type CheckState, type TreeNode } from './internal/tree';
 import { useMessages } from '../i18n/I18nProvider';
 
 export type { TreeNode } from './internal/tree';
@@ -80,7 +80,13 @@ export function TreeView<T = unknown>(rawProps: TreeViewProps<T>) {
   }, [nodes, loaded]);
 
   const { nodes: shownTree, expand: filterExpand } = React.useMemo(() => filterTree(tree, filter), [tree, filter]);
-  const expandedSet = React.useMemo(() => new Set([...expandedList, ...filterExpand]), [expandedList, filterExpand]);
+  // Ramas que abre el filtro y la persona ha cerrado: se olvidan al cambiar el filtro.
+  const [filterCollapsed, setFilterCollapsed] = React.useState<{ filter: string; ids: Set<string> }>(() => ({ filter, ids: new Set() }));
+  const collapsedByFilter = filterCollapsed.filter === filter ? filterCollapsed.ids : null;
+  const expandedSet = React.useMemo(
+    () => effectiveExpanded(expandedList, filterExpand, collapsedByFilter ?? new Set()),
+    [expandedList, filterExpand, collapsedByFilter],
+  );
   const flat = React.useMemo(() => visibleNodes(shownTree, expandedSet), [shownTree, expandedSet]);
   const states = React.useMemo(() => (checkable ? checkStates(tree, new Set(checked)) : null), [checkable, tree, checked]);
   const activeId = focusId && flat.some((f) => f.node.id === focusId) ? focusId : (selected && flat.some((f) => f.node.id === selected) ? selected : flat[0]?.node.id ?? null);
@@ -90,7 +96,16 @@ export function TreeView<T = unknown>(rawProps: TreeViewProps<T>) {
     const isOpen = expandedSet.has(node.id);
     const next = open ?? !isOpen;
     if (next === isOpen) return;
-    setExpanded(next ? [...expandedList, node.id] : expandedList.filter((id) => id !== node.id));
+    // Una rama abierta por el filtro se cierra (y se vuelve a abrir) aparte: no está en la lista de la persona.
+    if (filterExpand.has(node.id)) {
+      setFilterCollapsed((prev) => {
+        const ids = new Set(prev.filter === filter ? prev.ids : []);
+        if (next) ids.delete(node.id); else ids.add(node.id);
+        return { filter, ids };
+      });
+    }
+    if (next && !expandedList.includes(node.id) && !filterExpand.has(node.id)) setExpanded([...expandedList, node.id]);
+    else if (!next && expandedList.includes(node.id)) setExpanded(expandedList.filter((id) => id !== node.id));
     if (next && loadChildren && node.hasChildren && !node.children?.length && !loaded[node.id]) {
       setLoading((s) => new Set(s).add(node.id));
       try {

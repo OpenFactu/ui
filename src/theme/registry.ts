@@ -3,7 +3,8 @@ import { THEME_PRESETS, type ThemePreset } from './presets';
 import { isGlassTheme, resolveTheme } from './tokens';
 import { contrastRatio, hexToRgb, isValidHex, normalizeHex } from './derive';
 import { MOTION_CHARACTERS, MOTION_ROLES, SPRING_PRESETS, resolveSpring } from '../motion/presets';
-import { dampingRatio } from '../motion/spring';
+import { dampingRatio, minDamping } from '../motion/spring';
+import { checkThemeShape, isCssVarName, unsafeCssValue, type CssSafetyOptions } from './safety';
 
 /**
  * Registro de temas y tokens.
@@ -30,11 +31,25 @@ export interface RegisteredThemePreset extends ThemePreset {
 
 type Listener = () => void;
 
-const registered = new Map<string, RegisteredThemePreset>();
+/**
+ * Por id, una pila: el último registrado manda y, al darlo de baja, vuelve el anterior. Cada baja quita solo su propio
+ * registro, de modo que si otro plugin lo sustituyó (`replace`), quitar el primero no se lleva el del segundo.
+ */
+const registered = new Map<string, RegisteredThemePreset[]>();
 const listeners = new Set<Listener>();
 
-/** Tokens extra por espacio de nombres, para que un plugin pueda quitar los suyos. */
-const tokenNamespaces = new Map<string, Record<string, string>>();
+/** Tokens extra por espacio de nombres (también una pila por nombre), para que un plugin pueda quitar los suyos. */
+interface TokenEntry { vars: Record<string, string> }
+const tokenNamespaces = new Map<string, TokenEntry[]>();
+
+/** Quita `entry` de la pila `key` de `map`. Devuelve si estaba. */
+function removeFromStack<T>(map: Map<string, T[]>, key: string, entry: T): boolean {
+  const stack = map.get(key);
+  if (!stack?.includes(entry)) return false;
+  const kept = stack.filter((item) => item !== entry);
+  if (kept.length) map.set(key, kept); else map.delete(key);
+  return true;
+}
 
 /**
  * Instantánea cacheada del catálogo.
@@ -47,17 +62,25 @@ const tokenNamespaces = new Map<string, Record<string, string>>();
 let presetsSnapshot: RegisteredThemePreset[] | null = null;
 let tokensSnapshot: Record<string, string> | null = null;
 
-function notify(): void {
-  presetsSnapshot = null;
-  tokensSnapshot = null;
-  for (const listener of listeners) listener();
+/** Invalida solo la instantánea de lo que ha cambiado: registrar un tema no debe obligar a volver a aplicar los tokens. */
+function notify(what: 'presets' | 'tokens' = 'presets'): void {
+  if (what === 'presets') presetsSnapshot = null; else tokensSnapshot = null;
+  for (const listener of [...listeners]) listener();
 }
 
 export interface RegisterThemeOptions {
   /** Identificador de quien registra; sirve para dar de baja en bloque. */
   source?: string;
-  /** Sustituye un id ya registrado en lugar de avisar. Default false. */
+  /**
+   * Sustituye un id ya registrado en lugar de avisar. Default false. El sustituido no se pierde: vuelve cuando se da de
+   * baja el nuevo.
+   */
   replace?: boolean;
+  /**
+   * Admite `url()` en `backdrop` y `vars` (el navegador pedirá ese recurso). Default false: un tema que lo lleve no se
+   * registra. Actívalo solo para temas escritos en tu código, nunca para uno importado.
+   */
+  allowUrls?: boolean;
 }
 
 /**
@@ -66,7 +89,7 @@ export interface RegisterThemeOptions {
  */
 export function registerThemePreset(
   preset: ThemePreset,
-  { source = 'plugin', replace = false }: RegisterThemeOptions = {},
+  { source = 'plugin', replace = false, allowUrls = false }: RegisterThemeOptions = {},
 ): () => void {
   if (THEME_PRESETS.some((p) => p.id === preset.id)) {
     console.warn(
@@ -79,7 +102,7 @@ export function registerThemePreset(
     return () => {};
   }
 
-  const report = validateTheme(preset.theme);
+  const report = validateTheme(preset.theme, { allowUrls });
   for (const issue of report.issues) {
     if (issue.level === 'error') {
       console.error(`[openfactu/ui] Tema «${preset.id}»: ${issue.message}`);
@@ -89,23 +112,26 @@ export function registerThemePreset(
   }
   if (!report.ok) return () => {};
 
-  registered.set(preset.id, { ...preset, source });
+  const entry: RegisteredThemePreset = { ...preset, source };
+  registered.set(preset.id, [...(registered.get(preset.id) ?? []), entry]);
   notify();
-  return () => unregisterThemePreset(preset.id);
+  // Quita solo este registro: si otro lo sustituyó después, el suyo se queda.
+  return () => { if (removeFromStack(registered, preset.id, entry)) notify(); };
 }
 
+/** Da de baja un id entero (todos sus registros). Para quitar solo el tuyo, usa la función que devuelve el registro. */
 export function unregisterThemePreset(id: string): void {
   if (registered.delete(id)) notify();
 }
 
-/** Da de baja de golpe todo lo aportado por una misma fuente. */
+/** Da de baja de golpe todo lo aportado por una misma fuente; si tapaba a otro registro del mismo id, vuelve ese. */
 export function unregisterThemeSource(source: string): void {
   let changed = false;
-  for (const [id, preset] of registered) {
-    if (preset.source === source) {
-      registered.delete(id);
-      changed = true;
-    }
+  for (const [id, stack] of [...registered]) {
+    const kept = stack.filter((preset) => preset.source !== source);
+    if (kept.length === stack.length) continue;
+    changed = true;
+    if (kept.length) registered.set(id, kept); else registered.delete(id);
   }
   if (changed) notify();
 }
@@ -115,7 +141,7 @@ export function getThemePresets(): RegisteredThemePreset[] {
   if (!presetsSnapshot) {
     presetsSnapshot = [
       ...THEME_PRESETS.map((p) => ({ ...p, source: 'builtin' })),
-      ...registered.values(),
+      ...[...registered.values()].map((stack) => stack[stack.length - 1]),
     ];
   }
   return presetsSnapshot;
@@ -125,7 +151,7 @@ export function getThemePreset(id: string): RegisteredThemePreset | undefined {
   return getThemePresets().find((p) => p.id === id);
 }
 
-/** Avisa cuando entra o sale un tema, para repintar el selector. */
+/** Avisa cuando entra o sale un tema o un token, para repintar el selector o volver a aplicar el tema. */
 export function subscribeThemePresets(listener: Listener): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -147,22 +173,35 @@ export function registerTokens(
 ): () => void {
   const normalized: Record<string, string> = {};
   for (const [key, value] of Object.entries(vars)) {
-    normalized[key.startsWith('--') ? key : `--${key}`] = String(value);
+    const name = key.startsWith('--') ? key : `--${key}`;
+    // Son de código (un plugin), así que `url()` vale; lo que saldría del valor o del `<style>`, no.
+    const problem = !isCssVarName(name) ? 'no es un nombre de variable CSS válido'
+      : typeof value === 'number' && !Number.isFinite(value) ? 'no es un número finito'
+      : unsafeCssValue(String(value), { allowUrls: true });
+    if (problem) { console.warn(`[openfactu/ui] Tokens «${namespace}»: se omite «${key}» (${problem}).`); continue; }
+    normalized[name] = String(value);
   }
-  tokenNamespaces.set(namespace, normalized);
-  notify();
-  return () => unregisterTokens(namespace);
+  const entry: TokenEntry = { vars: normalized };
+  tokenNamespaces.set(namespace, [...(tokenNamespaces.get(namespace) ?? []), entry]);
+  notify('tokens');
+  // Quita solo este registro: si el mismo espacio se volvió a registrar después, el nuevo sigue.
+  return () => { if (removeFromStack(tokenNamespaces, namespace, entry)) notify('tokens'); };
 }
 
+/** Quita un espacio de nombres entero (todos sus registros). */
 export function unregisterTokens(namespace: string): void {
-  if (tokenNamespaces.delete(namespace)) notify();
+  if (tokenNamespaces.delete(namespace)) notify('tokens');
 }
 
-/** Todos los tokens registrados, ya mezclados. Lo consume `applyTheme`. */
+/**
+ * Todos los tokens registrados, ya mezclados (de cada espacio, el último registro). Lo consume `applyTheme`; la
+ * instantánea solo cambia cuando cambia el registro, así que sirve para `useSyncExternalStore` con
+ * {@link subscribeThemePresets}.
+ */
 export function getRegisteredTokens(): Record<string, string> {
   if (!tokensSnapshot) {
     const out: Record<string, string> = {};
-    for (const vars of tokenNamespaces.values()) Object.assign(out, vars);
+    for (const stack of tokenNamespaces.values()) Object.assign(out, stack[stack.length - 1].vars);
     tokensSnapshot = out;
   }
   return tokensSnapshot;
@@ -188,14 +227,17 @@ const MIN_TEXT_CONTRAST = 4.5;
 const MIN_UI_CONTRAST = 3;
 
 /**
- * Comprueba que un tema es aplicable y que se va a poder leer.
+ * Comprueba que un tema es aplicable, seguro y que se va a poder leer.
  *
- * Los colores mal formados son error (el tema no se registra); los problemas
- * de contraste son aviso, porque a veces son deliberados y el consumidor puede
- * corregirlos con `colors.accentFg` y compañía.
+ * Son error (el tema no se registra ni se importa): los colores mal formados, los tipos que no cuadran (un texto donde
+ * va un número, números no finitos, enumerados desconocidos que irían tal cual al CSS) y cualquier valor que pueda
+ * salir de su variable CSS o de un `<style>` (`<`, `{`, `}`, `;`, `\`, `expression(`, `@import`…) o pedir un recurso
+ * (`url()`, salvo `options.allowUrls` en `backdrop` y `vars`). Los problemas de contraste y los valores fuera de rango
+ * son aviso, porque a veces son deliberados y al resolver se acotan.
  */
-export function validateTheme(theme: ThemeInput): ThemeValidation {
-  const issues: ThemeIssue[] = [];
+export function validateTheme(theme: ThemeInput, options: CssSafetyOptions = {}): ThemeValidation {
+  const issues: ThemeIssue[] = checkThemeShape(theme, options);
+  if (issues.some((i) => i.level === 'error')) return { ok: false, issues };
   const colors = theme.colors ?? {};
 
   for (const [field, value] of Object.entries(colors)) {
@@ -265,7 +307,10 @@ export function validateTheme(theme: ThemeInput): ThemeValidation {
     if (typeof input === 'string' && !(input in SPRING_PRESETS)) { issues.push({ level: 'warning', field: `motion.springs.${role}`, message: `«${input}» no es un preset de muelle (${Object.keys(SPRING_PRESETS).join(', ')}).` }); continue; }
     const physics = resolveSpring(input);
     const ratio = dampingRatio(physics);
-    if (physics.stiffness < 1 || physics.stiffness > 2000 || physics.damping < 0 || physics.damping > 200 || physics.mass < 0.1 || physics.mass > 20) {
+    if (physics.damping < minDamping(physics.mass)) {
+      // Con amortiguación 0 (o casi) no se pararía nunca: se acota al mínimo que lo deja quieto en 10 s.
+      issues.push({ level: 'warning', field: `motion.springs.${role}`, message: `una amortiguación de ${physics.damping} no deja que el muelle se pare; se subirá a ${minDamping(physics.mass).toFixed(2)}.` });
+    } else if (physics.stiffness < 1 || physics.stiffness > 2000 || physics.damping > 200 || physics.mass < 0.1 || physics.mass > 20) {
       issues.push({ level: 'warning', field: `motion.springs.${role}`, message: 'rigidez, amortiguación o masa fuera de lo razonable (1–2000, 0–200, 0,1–20); el movimiento puede verse roto.' });
     } else if (ratio < 0.15) {
       issues.push({ level: 'warning', field: `motion.springs.${role}`, message: `rebota demasiado (razón de amortiguación ${ratio.toFixed(2)}): tardará mucho en quedarse quieto.` });

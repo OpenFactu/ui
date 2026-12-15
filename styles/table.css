@@ -15,6 +15,19 @@
 .dark .k-table[data-overflow-left] .k-table-edge-left { box-shadow: 8px 0 10px -8px rgb(0 0 0 / 0.6); }
 .dark .k-table[data-overflow-right] .k-table-edge-right { box-shadow: -8px 0 10px -8px rgb(0 0 0 / 0.6); }
 
+/* Rayas de la cabecera y de las filas. Van en las celdas y con bordes separados: con `border-collapse` la raya de la
+   cabecera era del `thead` fijo y la tapaban sus `th` opacos (no se veía ninguna), y las de las filas se perdían bajo
+   las celdas fijas. `--border-subtle` sobre blanco casi no se distingue: las filas usan `--border-default` y la
+   cabecera `--border-strong`. La última fila no lleva raya: la cierra el marco (o la raya del pie o de la paginación). */
+.k-table { --k-table-rule: var(--border-default, #e2e8f0); --k-table-head-rule: var(--border-strong, #cbd5e1); }
+.k-table-scroll > table { border-collapse: separate; border-spacing: 0; }
+.k-table-scroll > table > thead > tr > th { border-bottom: var(--k-border-width, 1px) solid var(--k-table-head-rule); }
+.k-table-scroll > table > tbody > tr > td { border-bottom: var(--k-border-width, 1px) solid var(--k-table-rule); }
+.k-table-scroll > table > tbody > tr:last-child > td { border-bottom-width: 0; }
+.k-table-foot > tr > td { border-top: calc(2 * var(--k-border-width, 1px)) solid var(--k-table-rule); }
+/* Icono de columna fijada en la cabecera. */
+.k-table-pin { color: var(--fg-muted, #52606f); }
+
 /* Pie de totales: fijo abajo cuando la tabla tiene su propio scroll. */
 .k-table-foot-sticky { position: sticky; bottom: 0; z-index: 3; }
 .k-table-foot > tr > td { background: var(--bg-muted, #f8fafc); white-space: nowrap; }
@@ -276,3 +289,10 @@ th[data-filtered] { color: color-mix(in srgb, var(--color-accent, #0d9488) 75%, 
 
 /* Casilla de cada tarjeta: zona táctil de 44 px alrededor de la casilla (que sigue midiendo lo mismo). */
 .k-table-card-check { display: inline-grid; flex: none; place-items: center; width: 44px; height: 44px; margin: -12px -10px -12px -12px; cursor: pointer; }
+
+/* A ras dentro de un panel (Card noPadding, o cualquier contenedor con data-k-flush): el marco es el del panel.
+   Sin esto quedaban dos marcos, uno redondeado dentro del otro y los bordes de los lados y de abajo dobles.
+   Solo la tabla que de verdad va a ras: hija directa, o dentro de un div sin clases (un envoltorio sin relleno).
+   Lo que va encima (cabecera de la tarjeta, FilterBar) ya trae su raya de abajo. */
+[data-k-flush] > .k-table,
+[data-k-flush] > div:not([class]) > .k-table { border-width: 0; border-radius: 0; }

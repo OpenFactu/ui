@@ -129,6 +129,7 @@ const custom = { motion: { character: 'smooth', springs: { enter: { bounce: 0.35
 ```
 
 - **Papeles:** `enter`, `exit`, `pop` (menús y popovers), `move` (indicadores y pila de avisos), `gesture` (soltar tras arrastrar). Cada uno es un muelle: un preset (`'snappy'`, `'bouncy'`…), `{ bounce, duration }` o `{ stiffness, damping, mass }`.
+- **Todo muelle termina.** Una amortiguación 0 (o por debajo de `2·m·ln(1000)/10`, unas 1,38 con masa 1) se sube a ese mínimo, el que deja la oscilación por debajo del 0,1 % en 10 s; `validateTheme` lo avisa. Además, `useSpring`, `animate` y las curvas CSS se plantan en el destino a los 10 s de física (por la velocidad del tema) pase lo que pase, así que `finished` siempre se resuelve y `Presence` siempre desmonta.
 - **Extras del carácter:** `stagger` (ms entre elementos de una lista), `enterScale` y `enterBlur` (desde dónde crece lo que aparece).
 - **Variables CSS** que emite el tema: `--k-spring-<papel>` (curva `linear()`), `--k-spring-<papel>-duration`, `--k-stagger`, `--k-enter-scale`, `--k-enter-blur`. Con Tailwind: `ease-spring-pop duration-spring-pop`.
 - **En componentes:** `Modal`, `Drawer`, menús, selects, tooltips y avisos entran y salen con su muelle (`data-state="open|closed"` + clases `k-appear`, `k-sheet`, `k-scrim` de `styles/motion.css`). En móvil la hoja del `Modal` y el `Drawer` se arrastran para cerrar, y los avisos se descartan con un lanzamiento; `Tabs`, `SegmentedControl` y `BottomNavigation` llevan un indicador que viaja.

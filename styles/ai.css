@@ -111,6 +111,12 @@
 .ai-markdown a { color: var(--k-info-fg, #1d4ed8); text-decoration: underline; text-underline-offset: 3px; }
 .ai-markdown code:not(pre code) { font: calc(12px * var(--k-text-scale, 1))/1.6 var(--font-mono, monospace); padding: 2px 4px; border: var(--k-border-width, 1px) solid var(--border-subtle, #f1f5f9); background: var(--bg-muted, #fafbfc); border-radius: var(--k-radius-xs, 2px); }
 .ai-markdown img { max-width: 100%; max-height: 360px; object-fit: contain; border-radius: var(--k-radius-sm, 4px); }
+/* Imagen remota aún sin pedir: un botón con su texto alternativo y el dominio al que se pediría. */
+.ai-remote-image { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; max-width: 100%; padding: 6px 12px; border: var(--k-border-width, 1px) dashed var(--border-strong, #cbd5e1); border-radius: var(--k-radius-sm, 4px); background: var(--bg-muted, #fafbfc); color: var(--fg-muted, #52606f); font: inherit; font-size: calc(12px * var(--k-text-scale, 1)); line-height: 1.4; text-align: start; vertical-align: middle; cursor: pointer; }
+.ai-remote-image:hover { background: var(--bg-hover, #f1f5f9); color: var(--fg-default, #0a1628); }
+.ai-remote-image > svg { flex: none; }
+.ai-remote-image > span { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.ai-remote-image-alt { color: var(--fg-default, #0a1628); font-weight: 500; }
 .ai-md-table { overflow-x: auto; max-width: 100%; }
 .ai-md-table table { width: 100%; border-collapse: collapse; font-size: calc(12px * var(--k-text-scale, 1)); }
 .ai-md-table th, .ai-md-table td { border-bottom: var(--k-border-width, 1px) solid var(--border-default, #e2e8f0); padding: 8px 10px; text-align: start; }
@@ -194,7 +200,14 @@
 .ai-artifact-fill .k-code-body, .ai-artifact-fill .k-code-viewport { height: 100%; }
 .ai-artifact-fill .k-code-editor { border: 0; border-radius: 0; }
 .ai-artifact-fill .k-code-editor textarea { resize: none; }
-.ai-html-preview { display: block; border: 0; width: 100%; height: 100%; background: white; }
+.ai-html-frame { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.ai-html-preview { display: block; flex: 1; min-height: 0; border: 0; width: 100%; height: 100%; background: white; }
+/* Avisos de la vista previa HTML: scripts apagados o encendidos y marco restablecido. */
+.ai-html-notice { flex: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: calc(6px * var(--k-density, 1)) calc(12px * var(--k-density, 1)); border-bottom: var(--k-border-width, 1px) solid var(--border-default, #e2e8f0); background: var(--bg-muted, #fafbfc); color: var(--fg-muted, #52606f); font-size: calc(12px * var(--k-text-scale, 1)); }
+.ai-html-notice > span { flex: 1; min-width: 12em; }
+.ai-html-notice > svg { flex: none; }
+.ai-html-notice[data-tone='warning'] { background: var(--k-warning-bg, #fffbeb); color: var(--k-warning-fg, #b45309); }
+.ai-html-notice .ai-text-button { min-height: 28px; }
 .ai-artifact-image { display: block; max-width: 100%; height: auto; margin: 0 auto; }
 .ai-file-result, .ai-artifact-empty { display: flex; align-items: center; justify-content: center; flex-direction: column; text-align: center; gap: 12px; min-height: 200px; color: var(--fg-muted, #52606f); }
 .ai-file-result p { margin: 0; }
@@ -354,7 +367,7 @@
 .ai-workspace-separator::after { content: ''; position: absolute; inset-inline-start: 1px; top: 50%; width: 3px; height: 36px; margin-top: -18px; border-radius: var(--k-radius-xs, 2px); background: var(--fg-subtle, #657486); opacity: 0; transition: opacity var(--ai-dur-fast); }
 .ai-workspace-separator:hover::after, .ai-workspace-separator:focus-visible::after, .ai-workspace-resizing .ai-workspace-separator::after { opacity: .7; }
 .ai-workspace-resizing .ai-workspace-separator { background: var(--ai-accent); }
-.ai-artifact-body > :not(.ai-html-preview) { animation: ai-fade-up var(--ai-dur-base) var(--ai-ease) both; }
+.ai-artifact-body > :not(.ai-html-preview, .ai-html-frame) { animation: ai-fade-up var(--ai-dur-base) var(--ai-ease) both; }
 .ai-artifact-tab:has([aria-selected='true']) { background: var(--ai-accent-soft); box-shadow: inset 0 -2px 0 var(--ai-accent); }
 .ai-artifact-empty > svg, .ai-file-result > svg { color: var(--ai-accent-strong); }
 

@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useResizeObserver } from '../../hooks/useResizeObserver';
 import { isPrimaryPointer, startPointerDrag } from '../../internal/pointerDrag';
 import { cn } from '../../utils';
+import { stickyEnds, stickyStarts } from './pinning';
 
 interface ColumnLayoutOptions {
   columnCount: number;
@@ -14,10 +15,12 @@ interface ColumnLayoutOptions {
   totalCols: number;
   density: unknown;
   data: unknown;
+  /** Claves de las columnas en el orden en que se pintan: al fijar o soltar una, hay que volver a medir. */
+  columnOrder?: string;
 }
 
 /** Anchos arrastrables, columnas fijas medidas sobre la cabecera y sombra del borde cuando hay contenido por debajo. */
-export function useColumnLayout({ columnCount, pinnedStart, pinnedEnd, leadingCount, hasTrailing, totalCols, density, data }: ColumnLayoutOptions) {
+export function useColumnLayout({ columnCount, pinnedStart, pinnedEnd, leadingCount, hasTrailing, totalCols, density, data, columnOrder }: ColumnLayoutOptions) {
   // ── Resize de columnas ─────────────────────────────────────────────────
   const [colWidths, setColWidths] = React.useState<Record<string, number>>({});
   const resizingRef = React.useRef(false);
@@ -57,16 +60,10 @@ export function useColumnLayout({ columnCount, pinnedStart, pinnedEnd, leadingCo
 
   React.useLayoutEffect(() => {
     if ((!stickyCount && !rightCount) || !headerRowRef.current) return;
-    const cells = Array.from(headerRowRef.current.children) as HTMLElement[];
-    const lefts: number[] = [];
-    let acc = 0;
-    for (let i = 0; i < stickyCount && i < cells.length; i++) { lefts.push(acc); acc += cells[i].offsetWidth; }
-    const rights: Record<number, number> = {};
-    acc = 0;
-    for (let i = cells.length - 1; i >= cells.length - rightCount && i >= 0; i--) { rights[i] = acc; acc += cells[i].offsetWidth; }
-    setStickyLefts(lefts);
-    setStickyRights(rights);
-  }, [stickyCount, rightCount, columnCount, density, colWidths, data]);
+    const widths = (Array.from(headerRowRef.current.children) as HTMLElement[]).map((cell) => cell.offsetWidth);
+    setStickyLefts(stickyStarts(widths, stickyCount));
+    setStickyRights(stickyEnds(widths, rightCount));
+  }, [stickyCount, rightCount, columnCount, density, colWidths, data, columnOrder]);
 
   // La sombra del borde de las fijas solo aparece cuando hay contenido pasando por debajo.
   const measureOverflow = React.useCallback(() => {

@@ -13,7 +13,7 @@ import type { AIMessageData, AIMessagePart, AIUIProps, AIWorkspaceActions } from
 import { useAILabels } from './labels';
 import { AICopyButton, AIIconButton, AIThinking } from './internal/ui';
 import { currentMessageParts, messageText, safeUrl } from './internal/helpers';
-import { AIMarkdown } from './AIMarkdown';
+import { AIMarkdown, type AIRemoteImages } from './AIMarkdown';
 import { AICodeBlock } from './AICodeBlock';
 import { AICodeDiff } from './AICodeDiff';
 import { AIReasoning, AIChainOfThought } from './AIReasoning';
@@ -56,6 +56,8 @@ export interface AIMessageCustomization {
    * apagado por defecto: sin él, mantener pulsado sigue siendo seleccionar texto, y seleccionar es lo que permite citar un trozo.
    */
   gestures?: false | { swipeToQuote?: boolean; longPress?: boolean };
+  /** Imágenes remotas del Markdown: de serie (`click`) no se piden hasta pulsar «Cargar imagen». Ver `AIMarkdown remoteImages`. */
+  remoteImages?: AIRemoteImages;
 }
 
 export type AIMessageCallbacks = Pick<AIWorkspaceActions, 'onRetry' | 'onEditMessage' | 'onFeedback' | 'onReadAloud' | 'onVersionChange' | 'onOpenArtifact' | 'onApproveTool' | 'onRejectTool' | 'onAnswerQuestion' | 'onQuote' | 'onOpenFile' | 'onRestoreCheckpoint'>;
@@ -85,8 +87,10 @@ export interface AIMessageContentProps extends AIUIProps {
   groupTools?: boolean;
   /** Cada parte: recibe lo que se pintaría de serie. */
   renderPart?: (part: AIMessagePart, index: number, defaults: React.ReactNode) => React.ReactNode;
+  /** Imágenes remotas del Markdown. Ver `AIMarkdown remoteImages`. */
+  remoteImages?: AIRemoteImages;
 }
-export const AIMessageContent = React.memo(function AIMessageContent({ parts, role = 'assistant', actions, onOpenCode, streaming, groupTools = true, renderPart, labels, className }: AIMessageContentProps) {
+export const AIMessageContent = React.memo(function AIMessageContent({ parts, role = 'assistant', actions, onOpenCode, streaming, groupTools = true, renderPart, remoteImages, labels, className }: AIMessageContentProps) {
   const l = useAILabels(labels);
   const sources = React.useMemo(() => {
     const found = parts.flatMap((part) => (part.type === 'sources' ? part.sources : []));
@@ -94,7 +98,7 @@ export const AIMessageContent = React.memo(function AIMessageContent({ parts, ro
   }, [parts]);
   const single = (part: AIMessagePart, index: number): React.ReactNode => {
     switch (part.type) {
-      case 'text': return part.format === 'plain' || (!part.format && role !== 'assistant') ? <p key={index} className="ai-plain-text">{part.text}</p> : <AIMarkdown key={index} onOpenCode={onOpenCode} streaming={streaming && index === parts.length - 1} sources={sources} labels={labels}>{part.text}</AIMarkdown>;
+      case 'text': return part.format === 'plain' || (!part.format && role !== 'assistant') ? <p key={index} className="ai-plain-text">{part.text}</p> : <AIMarkdown key={index} onOpenCode={onOpenCode} streaming={streaming && index === parts.length - 1} sources={sources} remoteImages={remoteImages} labels={labels}>{part.text}</AIMarkdown>;
       case 'code': return <AICodeBlock key={index} code={part.code} language={part.language} title={part.title} onOpen={onOpenCode} labels={labels} />;
       case 'diff': return <AICodeDiff key={part.id} id={part.id} original={part.original} modified={part.modified} language={part.language} title={part.title} status={part.status} labels={labels} />;
       case 'reasoning': return <AIReasoning key={index} text={part.text} streaming={part.streaming} durationMs={part.durationMs} labels={labels} />;
@@ -158,7 +162,7 @@ export interface AIMessageProps extends AIUIProps, AIMessageCustomization {
   showError?: boolean;
 }
 export const AIMessage = React.memo(function AIMessage(rawProps: AIMessageProps) {
-  const { message, actions, onOpenCode, fresh, showError = true, renderActions, renderFooter, renderHeader, renderAvatar, renderPart, groupTools, gestures, labels, className } = useComponentDefaults('AIMessage', rawProps);
+  const { message, actions, onOpenCode, fresh, showError = true, renderActions, renderFooter, renderHeader, renderAvatar, renderPart, groupTools, gestures, remoteImages, labels, className } = useComponentDefaults('AIMessage', rawProps);
   const l = useAILabels(labels);
   const [editing, setEditing] = React.useState(false); const [text, setText] = React.useState('');
   const name = message.name ?? ({ user: l.user, assistant: l.assistant, system: l.system })[message.role];
@@ -197,7 +201,7 @@ export const AIMessage = React.memo(function AIMessage(rawProps: AIMessageProps)
     {canQuote && <span className="ai-message-swipe" aria-hidden="true"><UiIcon slot="corner-down-left" size={14} /></span>}
     <div className="ai-message-main" ref={swipe.ref as React.RefObject<HTMLDivElement>} {...swipe.bind} style={swipe.style}>{header}
       {editing ? <form className="ai-message-edit" onSubmit={event => { event.preventDefault(); actions?.onEditMessage?.(message.id, text); setEditing(false); }}><Textarea aria-label={l.edit} autoFocus value={text} onChange={event => setText(event.target.value)} /><div className="ai-inline-actions"><Button type="submit" size="sm" disabled={!text.trim()}>{l.save}</Button><Button size="sm" variant="secondary" onClick={() => setEditing(false)}>{l.cancel}</Button></div></form>
-        : <AIMessageContent parts={parts} role={message.role} actions={actions} onOpenCode={onOpenCode} streaming={message.status === 'streaming'} groupTools={groupTools} renderPart={renderPart ? (part, index, defaults) => renderPart(part, { message, index, defaults }) : undefined} labels={labels} />}
+        : <AIMessageContent parts={parts} role={message.role} actions={actions} onOpenCode={onOpenCode} streaming={message.status === 'streaming'} groupTools={groupTools} remoteImages={remoteImages} renderPart={renderPart ? (part, index, defaults) => renderPart(part, { message, index, defaults }) : undefined} labels={labels} />}
       {message.status === 'error' && showError && <div className="ai-message-error" role="alert"><UiIcon slot="alert-circle" size={15} /><span>{l.messageFailed}</span>{actions?.onRetry && <button type="button" className="ai-text-button" onClick={() => actions.onRetry!(message.id)}><UiIcon slot="refresh-cw" size={13} />{l.retry}</button>}</div>}
       <div className="ai-message-footer">{renderActions ? renderActions(message, defaultActions) : defaultActions}
         {!!message.versions && message.versions.length > 1 && actions?.onVersionChange && <AIVersionNav versions={message.versions} value={message.versionId ?? message.versions[0].id} onChange={id => actions.onVersionChange!(message.id, id)} labels={labels} />}

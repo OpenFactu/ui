@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback, type ReactNode } from 'react';
+import React, { createContext, useContext, useState, useCallback, useRef, type ReactNode } from 'react';
 import { PopupFrame, PopupOpenContext, type PopupTone } from '../components/Popup';
 import { exitDelay } from '../motion/dom';
 import { Button } from '../components/Button';
@@ -56,6 +56,8 @@ export interface PopupContextType {
 interface OpenPopup {
   id: string;
   render: (close: () => void) => ReactNode;
+  /** Resuelve su promesa como si se hubiera descartado (alert → undefined, confirm → false, show → undefined). */
+  dismiss: () => void;
   /** Cerrándose: sigue montado mientras dura la salida. */
   leaving?: boolean;
 }
@@ -69,18 +71,24 @@ function genId() {
 export const PopupProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const texts = useI18n().messages;
   const [stack, setStack] = useState<OpenPopup[]>([]);
+  // Copia síncrona de la pila: `closeAll` necesita resolver las promesas pendientes sin esperar a un render.
+  const stackRef = useRef<OpenPopup[]>([]);
+  const update = useCallback((next: (prev: OpenPopup[]) => OpenPopup[]) => {
+    stackRef.current = next(stackRef.current);
+    setStack(stackRef.current);
+  }, []);
 
   const close = useCallback((id: string) => {
     // Primero se marca como saliendo (el marco anima su salida) y después se quita.
-    setStack((prev) => prev.map((p) => (p.id === id ? { ...p, leaving: true } : p)));
-    setTimeout(() => setStack((prev) => prev.filter((p) => p.id !== id)), exitDelay(typeof document === 'undefined' ? null : document.documentElement));
-  }, []);
+    update((prev) => prev.map((p) => (p.id === id ? { ...p, leaving: true } : p)));
+    setTimeout(() => update((prev) => prev.filter((p) => p.id !== id)), exitDelay(typeof document === 'undefined' ? null : document.documentElement));
+  }, [update]);
 
-  const push = useCallback((render: OpenPopup['render']) => {
+  const push = useCallback((render: OpenPopup['render'], dismiss: () => void) => {
     const id = genId();
-    setStack((prev) => [...prev, { id, render }]);
+    update((prev) => [...prev, { id, render, dismiss }]);
     return id;
-  }, []);
+  }, [update]);
 
   const alert = useCallback<PopupContextType['alert']>(
     (opts) =>
@@ -109,7 +117,7 @@ export const PopupProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               {opts.message}
             </div>
           </PopupFrame>
-        ));
+        ), () => resolve());
         return id;
       }),
     [push, texts],
@@ -148,7 +156,7 @@ export const PopupProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               </div>
             </PopupFrame>
           );
-        });
+        }, () => resolve(false));
         return id;
       }),
     [push, texts],
@@ -174,13 +182,19 @@ export const PopupProvider: React.FC<{ children: ReactNode }> = ({ children }) =
               {opts.render(closeWith)}
             </PopupFrame>
           );
-        });
+        }, () => resolve(undefined));
         return id;
       }),
     [push, texts],
   );
 
-  const closeAll = useCallback(() => setStack([]), []);
+  // Cerrar todos resuelve cada promesa pendiente como si se hubiera descartado: así `await confirm()` vuelve y los
+  // `finally` de quien esperaba se ejecutan. Resolver una promesa ya resuelta no hace nada.
+  const closeAll = useCallback(() => {
+    const pending = stackRef.current;
+    update(() => []);
+    pending.forEach((p) => p.dismiss());
+  }, [update]);
 
   const api: PopupContextType = { alert, confirm, show, closeAll };
 

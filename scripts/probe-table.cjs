@@ -1,6 +1,7 @@
 /**
  * Tabla en Chrome real (con Ladle en marcha): buscador, filtros por columna y sus chips, filtro de fechas dentro del
- * panel (popover anidado), densidad, paginación con números, totales, acciones en lote y columnas fijas.
+ * panel (popover anidado), densidad, paginación con números, totales, acciones en lote, columnas fijas y fijarlas desde
+ * el menú de la cabecera.
  *
  *   node scripts/probe-table.cjs
  */
@@ -172,6 +173,15 @@ run(async ({ browser, check }) => {
   await dedo(cajaFila.x + cajaFila.width + 8, cajaFila.y + cajaFila.height / 2);
   await tactil.waitForTimeout(300);
   check('la casilla de la fila también se marca tocando al lado', await fila.isChecked());
+  // Mantener pulsada una cabecera abre su menú, y el dedo al levantarse no ordena.
+  await tactil.goto(storyUrl('table--desplazamiento-horizontal'), { waitUntil: 'networkidle' });
+  await tactil.waitForTimeout(400);
+  const cabCliente = tactil.locator('thead th', { hasText: 'Cliente' }).first();
+  const [hx, hy] = centro(await cabCliente.boundingBox());
+  await touch(cdp, [[hx, hy], [hx + 1, hy, 700]]);
+  await tactil.waitForTimeout(300);
+  check('mantener pulsada una cabecera abre su menú', await tactil.getByRole('menuitem', { name: 'Fijar columna' }).isVisible());
+  check('y no la ordena', (await cabCliente.getAttribute('aria-sort')) === 'none', await cabCliente.getAttribute('aria-sort'));
   check('sin errores de página en táctil', erroresTactil.length === 0, erroresTactil.join(' | '));
   await movil.close();
 
@@ -192,6 +202,70 @@ run(async ({ browser, check }) => {
   check('y aparece la sombra del borde izquierdo', (await page.locator('.k-table[data-overflow-left]').count()) === 1);
   const sombra = await page.locator('tbody tr:first-child .k-table-edge-left').evaluate((e) => getComputedStyle(e).boxShadow);
   check('la sombra se pinta', sombra !== 'none', sombra);
+
+  console.log('\nFijar columnas desde la cabecera');
+  await go('table--columnas-fijas-y-totales');
+  const th = (name) => page.locator('thead th', { hasText: name }).first();
+  await th('Cliente').click({ button: 'right' });
+  const menu = page.getByRole('menu');
+  check('clic derecho en la cabecera abre su menú', await menu.isVisible() && (await menu.innerText()).includes('Fijar columna'), await menu.innerText().catch(() => ''));
+  await menu.getByRole('menuitem', { name: 'Fijar columna' }).click();
+  await page.waitForTimeout(300);
+  const claves = await page.locator('thead th[data-col-key]').evaluateAll((els) => els.map((e) => e.dataset.colKey));
+  check('la fijada pasa detrás de las que ya lo estaban', claves[0] === 'Número' && claves[1] === 'Cliente', claves.join(','));
+  check('y lleva el icono de fijada', (await th('Cliente').locator('.k-table-pin').count()) === 1);
+  const sc = page.locator('.k-table-scroll');
+  const celda = () => page.locator('tbody tr:first-child td:nth-child(3)').boundingBox();
+  const numero = () => page.locator('tbody tr:first-child td:nth-child(2)').boundingBox();
+  const c0 = await celda(); const n0 = await numero();
+  await sc.evaluate((e) => { e.scrollLeft = 300; });
+  await page.waitForTimeout(250);
+  const c1 = await celda(); const n1 = await numero();
+  check('al desplazar en horizontal se queda al inicio', Math.abs(c1.x - c0.x) < 1 && Math.abs(n1.x - n0.x) < 1, `${c0.x} → ${c1.x}`);
+  check('pegada justo detrás de la anterior', Math.abs(c1.x - (n1.x + n1.width)) < 1.5, `${n1.x + n1.width} / ${c1.x}`);
+  await sc.evaluate((e) => { e.scrollLeft = 0; });
+  // Con el teclado: Mayús+F10 desde el botón de ordenar de la cabecera.
+  await th('Fecha').locator('button').first().focus();
+  await page.keyboard.press('Shift+F10');
+  await page.waitForTimeout(200);
+  const enfocado = await page.evaluate(() => document.activeElement?.getAttribute('role'));
+  check('Mayús+F10 abre el menú y lleva el foco a él', await menu.isVisible() && enfocado === 'menuitem', String(enfocado));
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(300);
+  const claves2 = await page.locator('thead th[data-col-key]').evaluateAll((els) => els.map((e) => e.dataset.colKey));
+  check('Intro fija la columna', claves2.slice(0, 3).join(',') === 'Número,Cliente,Fecha', claves2.join(','));
+  await th('Cliente').click({ button: 'right' });
+  await menu.getByRole('menuitem', { name: 'Soltar columna' }).click();
+  await page.waitForTimeout(300);
+  const claves3 = await page.locator('thead th[data-col-key]').evaluateAll((els) => els.map((e) => e.dataset.colKey));
+  check('«Soltar columna» la devuelve a su sitio', claves3.slice(0, 3).join(',') === 'Número,Fecha,Cliente', claves3.join(','));
+  // Una sola parada de Tab en las cabeceras de columna, y ←/→ entre ellas.
+  const paradas = await page.locator('thead th[data-col-key]').evaluateAll((ths) => ths.map((th) => {
+    const stop = th.querySelector('[data-k-header-stop]') ?? (th.hasAttribute('tabindex') ? th : null);
+    return stop ? stop.tabIndex : null;
+  }));
+  check('las cabeceras de columna son una sola parada de Tab', paradas.filter((t) => t === 0).length === 1, paradas.join(','));
+  await th('Número').locator('button').first().focus();
+  await page.keyboard.press('ArrowRight');
+  const trasFlecha = await page.evaluate(() => document.activeElement?.closest('th')?.dataset.colKey);
+  check('→ pasa a la cabecera siguiente', trasFlecha === 'Fecha', String(trasFlecha));
+  const sinBoton = await page.locator('thead th[data-col-key="estado"]').evaluate((e) => ({ tab: e.tabIndex, hint: document.getElementById(e.getAttribute('aria-describedby') ?? '')?.textContent ?? '' }));
+  check('una cabecera sin ordenar se alcanza con las flechas y anuncia su menú', sinBoton.tab === -1 && /Mayús\+F10/.test(sinBoton.hint), JSON.stringify(sinBoton));
+  // Lo que pasa dentro del panel de un filtro (un portal) no abre el menú de la columna.
+  await page.getByRole('button', { name: /Filtrar por Número/ }).click();
+  const campoFiltro = page.locator('.k-table-filter-panel input').first();
+  await campoFiltro.click({ button: 'right' });
+  await page.waitForTimeout(200);
+  check('clic derecho en el panel del filtro no abre el menú de la columna', !(await page.getByRole('menuitem', { name: /Fijar columna|Soltar columna/ }).count()));
+  await campoFiltro.focus();
+  await page.keyboard.press('Shift+F10');
+  await page.waitForTimeout(200);
+  check('ni Mayús+F10 dentro del filtro', !(await page.getByRole('menuitem', { name: /Fijar columna|Soltar columna/ }).count()));
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+  const raya = await page.locator('thead th').first().evaluate((e) => getComputedStyle(e).borderBottomWidth);
+  check('la cabecera tiene su raya (en la celda, no la tapa el fondo)', raya !== '0px', raya);
 
   check('sin errores de página', errors.length === 0, errors.join(' | '));
 });

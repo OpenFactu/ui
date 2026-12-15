@@ -7,7 +7,8 @@ import { cn } from '../utils';
 import { useAILabels } from './labels';
 import type { AIArtifact, AIArtifactRenderer, AIUIProps } from './types';
 import { AIIconButton, AICopyButton, AIThinking } from './internal/ui';
-import { artifactContent, displayJson, downloadText, htmlPreviewDocument, safeUrl } from './internal/helpers';
+import { artifactContent, displayJson, downloadText, htmlHasScripts, htmlPreviewDocument, safeUrl } from './internal/helpers';
+import { useComponentDefaults } from '../context/ComponentDefaults';
 import { AIMarkdown } from './AIMarkdown';
 import { AICodeActionBar } from './AICodeBlock';
 import { useAICode, useCodeActions, type AICodeSelection } from './codeActions';
@@ -27,14 +28,64 @@ function CodeArtifact({ artifact, onChange, labels }: AIUIProps & { artifact: Ex
   </div>;
 }
 
+/**
+ * Scripts de la vista previa HTML:
+ * - `ask`: empieza sin scripts y un aviso ofrece «Ejecutar scripts» para ese artefacto (vale para ese contenido; si cambia, se vuelve a preguntar).
+ * - `always`: se ejecutan solos, aunque se pueden apagar desde el aviso.
+ * - `never`: nunca.
+ */
+export type AIHtmlScripts = 'ask' | 'always' | 'never';
+
+declare module '../context/ComponentDefaults' {
+  interface ComponentDefaultsMap {
+    AIArtifactPanel?: Pick<AIArtifactPanelProps, 'htmlScripts'>;
+  }
+}
+
 export interface AIArtifactPanelProps extends AIUIProps {
   artifacts: AIArtifact[]; value?: string; onSelect: (id: string) => void; onClose?: (id: string) => void;
   onChange?: (id: string, content: string) => void; onDownload?: (artifact: AIArtifact) => void;
   renderers?: Partial<Record<AIArtifact['kind'], AIArtifactRenderer>>;
+  /**
+   * Scripts de los artefactos HTML. El marco no puede pedir nada fuera (CSP), pero un script sí puede navegar el propio
+   * marco a otra dirección con lo que ve en ella, y eso ninguna CSP lo impide. Por eso, de serie, no se ejecutan hasta
+   * pulsar «Ejecutar scripts». Con o sin scripts, si el marco sale de su documento se restablece, sin scripts y con un aviso.
+   * `always` recupera la ejecución automática. Default `ask`.
+   */
+  htmlScripts?: AIHtmlScripts;
 }
-function ArtifactView({ artifact, mode, onChange, renderers, labels }: Omit<AIArtifactPanelProps, 'artifacts' | 'onSelect'> & { artifact: AIArtifact; mode: 'preview' | 'code' }) {
+/** La decisión de la persona sobre los scripts de un artefacto, atada al contenido que vio. */
+type ScriptChoice = { content: string; on: boolean };
+
+/** Vista previa HTML aislada. Si el marco carga otra cosa que su documento (ha navegado), se restablece con un aviso. */
+function HtmlPreview({ artifact, policy, choice, onChoice, labels }: AIUIProps & { artifact: Extract<AIArtifact, { content: string }>; policy: AIHtmlScripts; choice?: ScriptChoice; onChoice: (on: boolean) => void }) {
   const l = useAILabels(labels);
-  const document = React.useMemo(() => artifact.kind === 'html' && !artifact.streaming ? htmlPreviewDocument(artifact.content) : '', [artifact]);
+  const scripts = policy !== 'never' && (choice?.content === artifact.content ? choice.on : policy === 'always');
+  const document = React.useMemo(() => htmlPreviewDocument(artifact.content, { scripts }), [artifact.content, scripts]);
+  const [navigated, setNavigated] = React.useState(false);
+  const [generation, setGeneration] = React.useState(0);
+  // Cada documento (o cada reinicio) es un marco nuevo: su primera carga es la suya; cualquier otra, una navegación.
+  const sequence = React.useRef(0);
+  const documentId = React.useMemo(() => { sequence.current += 1; return sequence.current; }, [document]);
+  const frameKey = `${documentId}-${generation}`;
+  const loaded = React.useRef<string | null>(null);
+  const onLoad = () => {
+    if (loaded.current !== frameKey) { loaded.current = frameKey; return; }
+    // Ha salido de su documento. Lo que se llevara en la dirección ya se fue; se corta aquí para que no se repita en bucle.
+    setNavigated(true);
+    if (scripts) onChoice(false);
+    setGeneration((value) => value + 1);
+  };
+  const offerScripts = policy !== 'never' && htmlHasScripts(artifact.content);
+  return <div className="ai-html-frame">
+    {navigated && <div className="ai-html-notice" data-tone="warning" role="status"><UiIcon slot="alert-triangle" size={14} /><span>{l.previewNavigated}</span><AIIconButton label={l.close} onClick={() => setNavigated(false)}><UiIcon slot="x" size={12} /></AIIconButton></div>}
+    {offerScripts && <div className="ai-html-notice"><UiIcon slot={scripts ? 'play' : 'eye-off'} size={14} /><span>{scripts ? l.scriptsOn : l.scriptsOff}</span>
+      <button type="button" className="ai-text-button" onClick={() => { setNavigated(false); onChoice(!scripts); }}>{scripts ? l.stopScripts : l.runScripts}</button></div>}
+    <iframe key={frameKey} className="ai-html-preview" title={artifact.title} sandbox={scripts ? 'allow-scripts' : ''} referrerPolicy="no-referrer" srcDoc={document} onLoad={onLoad} />
+  </div>;
+}
+function ArtifactView({ artifact, mode, onChange, renderers, labels, htmlScripts = 'ask', scriptChoice, onScriptChoice }: Omit<AIArtifactPanelProps, 'artifacts' | 'onSelect'> & { artifact: AIArtifact; mode: 'preview' | 'code'; scriptChoice?: ScriptChoice; onScriptChoice: (choice: ScriptChoice) => void }) {
+  const l = useAILabels(labels);
   const [imageFailed, setImageFailed] = React.useState(false);
   React.useEffect(() => setImageFailed(false), [artifact.id]);
   if (renderers?.[artifact.kind]) return <>{renderers[artifact.kind]!(artifact)}</>;
@@ -42,14 +93,17 @@ function ArtifactView({ artifact, mode, onChange, renderers, labels }: Omit<AIAr
   // Un HTML a medias no se previsualiza: recargar el marco con cada trozo parpadearía y ejecutaría código sin terminar.
   if ((artifact.kind === 'html' && artifact.streaming) || ((artifact.kind === 'html' || artifact.kind === 'markdown') && mode === 'code')) return <CodeArtifact artifact={artifact} onChange={artifact.streaming ? undefined : onChange} labels={labels} />;
   if (artifact.kind === 'markdown') return <AIMarkdown streaming={artifact.streaming} labels={labels}>{artifact.content}</AIMarkdown>;
-  if (artifact.kind === 'html') return <iframe className="ai-html-preview" title={artifact.title} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={document} />;
+  if (artifact.kind === 'html') return <HtmlPreview artifact={artifact} policy={htmlScripts} choice={scriptChoice} onChoice={(on) => onScriptChoice({ content: artifact.content, on })} labels={labels} />;
   if (artifact.kind === 'table') return <Table<Record<string, unknown>> data={artifact.rows} rowKey={(_, index) => index} columns={artifact.columns.map(column => ({ id: column.key, header: column.label, cell: row => displayJson(row[column.key], l.unserializable) }))} emptyMessage={l.noResults} />;
   if (artifact.kind === 'image') return imageFailed || !safeUrl(artifact.url, 'media') ? <p className="ai-muted">{l.imageUnavailable}</p> : <img className="ai-artifact-image" src={safeUrl(artifact.url, 'media')} alt={artifact.alt ?? artifact.title} onError={() => setImageFailed(true)} />;
   if (artifact.kind === 'file') return <div className="ai-file-result"><UiIcon slot="file" size={32} /><strong>{artifact.title}</strong><p>{l.unsupportedFile}</p>{safeUrl(artifact.url, 'media') && <a className="ai-text-button" href={safeUrl(artifact.url, 'media')} download={artifact.filename ?? artifact.title}>{l.download}</a>}</div>;
   return null;
 }
-export function AIArtifactPanel({ artifacts, value, onSelect, onClose, onChange, onDownload, renderers, labels, className }: AIArtifactPanelProps) {
+export function AIArtifactPanel(rawProps: AIArtifactPanelProps) {
+  const { artifacts, value, onSelect, onClose, onChange, onDownload, renderers, htmlScripts, labels, className } = useComponentDefaults('AIArtifactPanel', rawProps);
   const l = useAILabels(labels);
+  // Se guarda aquí, no en la vista: cambiar de pestaña y volver no debe olvidar lo que se decidió.
+  const [scriptChoices, setScriptChoices] = React.useState<Record<string, ScriptChoice>>({});
   const artifact = artifacts.find(item => item.id === value) ?? artifacts[0];
   const [mode, setMode] = React.useState<'preview' | 'code'>('preview');
   const id = React.useId();
@@ -85,6 +139,6 @@ export function AIArtifactPanel({ artifacts, value, onSelect, onClose, onChange,
         else { const url = safeUrl(artifact.url, 'media'); if (url) { const link = window.document.createElement('a'); link.href = url; link.download = artifact.filename ?? artifact.title; link.click(); } }
       }}><UiIcon slot="download" size={14} /></AIIconButton>
     </div></div>
-    <div ref={bodyRef} data-streaming={streaming || undefined} onScrollCapture={(event) => { if (!streaming) return; const el = event.target as HTMLElement; following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48; }} id={`${id}-panel`} aria-labelledby={`${id}-${artifact.id}`} className={cn('ai-artifact-body', (artifact.kind === 'html' || artifact.kind === 'code' || artifact.kind === 'markdown' && mode === 'code') && 'ai-artifact-fill')} role="tabpanel"><ArtifactView key={artifact.id} artifact={artifact} mode={mode} onChange={onChange} renderers={renderers} labels={labels} /></div>
+    <div ref={bodyRef} data-streaming={streaming || undefined} onScrollCapture={(event) => { if (!streaming) return; const el = event.target as HTMLElement; following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48; }} id={`${id}-panel`} aria-labelledby={`${id}-${artifact.id}`} className={cn('ai-artifact-body', (artifact.kind === 'html' || artifact.kind === 'code' || artifact.kind === 'markdown' && mode === 'code') && 'ai-artifact-fill')} role="tabpanel"><ArtifactView key={artifact.id} artifact={artifact} mode={mode} onChange={onChange} renderers={renderers} htmlScripts={htmlScripts} scriptChoice={scriptChoices[artifact.id]} onScriptChoice={(choice) => setScriptChoices((current) => ({ ...current, [artifact.id]: choice }))} labels={labels} /></div>
   </aside>;
 }

@@ -27,7 +27,10 @@ registerTranslations('en', en);                    // un idioma entero (o solo u
   Todo cabe en un JSON.
 - **Con tipos.** `defineTranslations({...})` autocompleta y comprueba claves al escribir un catálogo en TypeScript.
   Al registrar, `validateTranslations` avisa por consola de claves que no existen, `{variables}` distintas de las del
-  español o plurales sin `other`.
+  español o plurales sin `other`. Un valor con otra forma que el original (un `null`, un plural sin `other`, un objeto
+  donde hay un texto, una lista de otra longitud) se descarta al fundir, también en `I18nProvider messages`, y ese
+  texto sale del idioma de respaldo en vez de romper el componente. Un texto simple sí vale donde el español tiene un
+  plural, para los idiomas sin plurales (japonés, chino).
 - **Prioridad.** La prop del componente (`emptyMessage`, `cancelLabel`, `labels` de la IA…) → el `I18nProvider` más
   cercano → el catálogo registrado del idioma → el español. Sin proveedor, `setDefaultTranslationLocale('en')` cambia
   el idioma de toda la app.

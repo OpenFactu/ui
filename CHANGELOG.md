@@ -2,6 +2,62 @@
 
 Formato de [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/). Antes de la 1.0, una versión menor puede cambiar lo que se ve, y cada entrada dice cómo volver a lo anterior.
 
+## [0.7.2] - 2026-12-15
+
+Versión de arreglos tras una revisión completa de la librería. Algunos son de seguridad y cambian un comportamiento por defecto: cada entrada dice cómo volver al anterior.
+
+### Seguridad
+
+- **Imágenes remotas en las respuestas de la IA:** `AIMarkdown` (y las respuestas de `AIMessage`) ya no carga solas las imágenes que escribe el modelo: muestra «Cargar imagen de ejemplo.com» y la pide al pulsar, sin `Referer`. Una respuesta manipulada podía filtrar datos de la conversación por la URL de una imagen. Las `data:`/`blob:` se siguen pintando. Para volver: `remoteImages="always"` (también en `messageProps` o `ComponentDefaults`).
+- **Vista previa de artefactos HTML sin scripts por defecto:** un script podía filtrar lo que ve navegando su propio marco, y eso la CSP no lo impide. Un aviso ofrece «Ejecutar scripts» para ese artefacto; si el marco intenta salir de su documento, se restablece sin scripts. Para volver: `AIArtifactPanel htmlScripts="always"` o `ComponentDefaults value={{ AIArtifactPanel: { htmlScripts: 'always' } }}`.
+- **Temas importados:** `validateTheme`, `themeFromJson` y `registerThemePreset` comprueban el tipo de cada campo y rechazan valores que podían salir del CSS o del `<style>` (`}`, `<`, `;`, `@import`…). `url()` solo se admite en `backdrop`/`vars` con `registerThemePreset(preset, { allowUrls: true })`; antes se aceptaba siempre. `themeToCssVars`/`themeToCssText` omiten los valores inseguros aunque el tema no se haya validado, y un tema guardado con `storageKey` admite `url()` (lo escribió la app) pero, si lleva algo peligroso, se ignora con un aviso. `themeToPresetSource` añade `allowUrls: true` cuando el tema lo necesita.
+- **`react-router-dom` pasa a ser `peerDependency` (`^7.0.0`)** y deja de instalarse con la librería: la aplicación pone el suyo, que así es el mismo `Router` que usan `Breadcrumbs`, `List` y `NavItem`. La versión que se arrastraba (7.14) tenía vulnerabilidades altas; las herramientas de desarrollo quedan sin avisos de `npm audit`. Si tu app no lo tenía declarado: `npm install react-router-dom`.
+
+### Cambiado
+
+- **Tabla a ras dentro de una tarjeta:** dentro de una `Card noPadding` sin `bodyClassName` (o de cualquier contenedor con `data-k-flush`), `Table` deja su borde y su radio y usa el marco de la tarjeta, también si va envuelta en un `div` sin clases. Antes quedaban dos marcos, uno redondeado dentro del otro, con los bordes de los lados y de abajo dobles. Para conservar el marco propio, envuelve la tabla en un elemento con clase o relleno.
+- **`FilterBar`:** el valor «todos» de un filtro `select` se ve atenuado, como el de la fecha o el buscador, y no como un filtro puesto.
+- **`ThemeProvider` controlado:** `onThemeChange` solo se llama al pedir un cambio (`setTheme`, `setMode`, `toggleMode`, `applyPreset`) y recibe `(temaResuelto, entrada)`. El modo no controlado no cambia.
+- **`DropdownMenu`:** las flechas mueven el foco real por las opciones (el lector de pantalla las anuncia), Tab lo cierra y al cerrar el foco vuelve al disparador.
+- **Rayas de `Table` siempre visibles:** las de las filas y la de bajo la cabecera se pintan en las celdas y van más marcadas (`--border-default` en filas, `--border-strong` bajo la cabecera), así que las celdas fijas ya no las tapan. La tabla pasa a `border-collapse: separate`.
+- **`Table`: fijar columnas desde la cabecera.** Clic derecho, mantener pulsado o Mayús+F10 sobre una cabecera abre un menú con «Fijar columna» / «Soltar columna» (y «Ocultar columna» con `showColumnToggle`). Las fijadas quedan al inicio al desplazarse en horizontal, en el orden en que se fijaron, con un icono de chincheta. Props nuevas: `pinnedColumns`, `defaultPinnedColumns`, `onPinnedColumnsChange` y `columnMenu` (también en `ComponentDefaults`). Para quitar el menú: `columnMenu={false}`. Las cabeceras pasan a ser una sola parada de Tab y se recorren con ←/→, Inicio y Fin (también los botones de ordenar, que antes eran una parada cada uno).
+- **`Table`: la selección olvida las filas borradas** y la barra cuenta solo las que existen (con paginación o filtros en el servidor sigue contando las claves). En desarrollo avisa si las filas no tienen `id` ni `rowKey`.
+
+### Corregido
+
+- **`ThemeProvider` controlado** (`theme` + `onThemeChange={setT}`) ya no entra en un bucle infinito, y sus setters funcionan.
+- **`ThemeProvider` vuelve a aplicar el tema cuando un plugin registra o quita tokens**, y `applyTheme` retira las variables que escribió antes y ya no tocan.
+- **Un muelle con amortiguación 0 (o casi) ya no anima para siempre:** se sube al mínimo que lo deja quieto en 10 s (`validateTheme` avisa), y `useSpring`/`animate` se plantan en el destino a los 10 s de física, así que `finished` siempre se resuelve y `Presence` siempre desmonta. Nuevos en la entrada principal: `MAX_SETTLE`, `minDamping` y `settleableSpring`.
+- **Traducciones mal formadas:** un texto con otra forma que el original (`null`, plural sin `other`, objeto donde había un texto, lista de otra longitud) se descarta con un aviso y sale el texto de respaldo, en vez de romper el componente. `formatMessage` ya no lanza con valores que no son texto. Un texto simple sigue valiendo donde el español tiene un plural (idiomas sin plurales).
+- **Bajas de los registros:** la función que devuelven `registerThemePreset`, `registerTokens` y `registerMapStyle` quita solo su propio registro y, si tapaba a otro con el mismo id (incluido un estilo de mapa de serie), lo devuelve. Antes podía llevarse el de otro plugin.
+- **`TileMap`:** ya no sigue deslizándose por inercia al volar a un punto (`flyTo`, «+»/«−», búsqueda, `fitBounds`), al usar la rueda o al tocar sus controles, deja de llamar a `onViewChange` tras desmontarse, y no confunde con un cambio de la app la vista que esta devuelve redondeada en `onViewChange`. Arrastrar con dos dedos desplaza el mapa, y al pellizcar el sitio ya no resbala bajo los dedos.
+- **`BottomSheet`** (y `Modal`/`Drawer` en móvil) ya no desaparece al arrastrarla hacia abajo si `onClose` decide no cerrar (un «¿descartar cambios?» cancelado): vuelve a su anclaje.
+- **`usePopup().closeAll()`** resuelve las promesas pendientes como descartadas (`confirm` → `false`), así que el `await` vuelve y los `finally` se ejecutan.
+- **`Tooltip`** ya no se queda abierto tras pasar el ratón y el foco a la vez, y su disparador lo anuncia con `aria-describedby`.
+- **`ContextMenu`** no se cierra al desplazar un submenú largo.
+- **Seleccionar texto arrastrando desde un diálogo hasta fuera ya no lo cierra** (`Modal`, popups, superposiciones móviles y `CommandPalette`).
+- **`CommandPalette`** retiene el foco mientras está abierta y lo devuelve a donde estaba al cerrarse.
+- **`Modal` y `Drawer` abiertos ya no fallan al renderizarse en servidor.**
+- **Escape cierra siempre la superposición abierta más reciente,** aunque padre e hijo se abran a la vez. Al cerrar un diálogo abierto desde otro que ya se fue, el foco vuelve a quien abrió el primero.
+- **`Drawer` abierto desde un `Modal`** aparece encima de él y es quien tiene el foco; en la página mantiene su capa de siempre, así que los menús abiertos desde el panel siguen por encima.
+- **Popovers en iPad:** se cierran también con un toque en zonas que no generan `mousedown`, pero no al empezar a desplazar con el dedo: entonces siguen a su disparador.
+- **`EditableTable`:** abrir o cerrar un desplegable, un calendario o un buscador con Intro o Escape ya no guarda ni cancela la fila en edición. Con la tabla ordenada o paginada y filas sin `id`, `onSave` recibe la fila original correcta.
+- **`SearchableSelect` con opciones agrupadas:** Intro elige la opción resaltada y no otra.
+- **`TimePicker`:** Intro confirma la hora escrita aunque no esté en la lista, y al escribir se resalta la opción más cercana.
+- **`VirtualList`:** las claves de texto que parecen números («42») recuperan su altura medida, «» ya no se confunde con 0, y las filas recién pintadas ya no se pisan ni dejan huecos un instante con alturas variables.
+- **Fechas en `Gantt`, `Calendar` y `Kanban`:** `'2026-07-06'` se lee como ese día en el huso local; en husos con desfase negativo (América) caía el día anterior. En `Calendar`, arrastrar un evento a otro día a través de un cambio de hora ya no lo desplaza una hora.
+- **`Table`:** la búsqueda y el filtro de texto encuentran las fechas por su día local, no por el de UTC.
+- **`TreeView`:** un padre con una hoja desactivada sin marcar ya se puede desmarcar. Con filtro, ← cierra las ramas que abrió el filtro y luego sube al padre.
+- **`DateRangePicker`:** siempre hay un día alcanzable con Tab, también con un `min` posterior a hoy o tras cambiar de mes con las flechas.
+- **`DatePicker`:** RePág/AvPág desde el 29–31 ya no pierde el foco, y nunca queda un día desactivado como único alcanzable con Tab.
+- **`Tabs`:** si `value` no coincide con ninguna pestaña, la primera activa sigue siendo alcanzable con Tab.
+- **`Table`:** el botón ⋯ de la fila se sigue viendo mientras su menú está abierto.
+- **`Kanban` en móvil con carriles:** «Subir» y «Bajar» mueven la tarjeta dentro de su carril.
+
+### Interno
+
+- La CI reparte las sondas de navegador en tres trabajos en paralelo (sondas, chat y accesibilidad): en serie pasaban de 45 minutos y se cancelaban. Acciones de GitHub actualizadas.
+
 ## [0.7.1] - 2026-11-08
 
 ### Añadido

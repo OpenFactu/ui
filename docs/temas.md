@@ -32,6 +32,24 @@ También hay un provider opcional, para manejar el tema con estado de React:
 Los componentes **nunca** leen ese contexto: consumen variables CSS, así que
 montar el provider es opcional y no es un requisito para usar la librería.
 
+Para **controlarlo**, pasa `theme` y guarda lo que pide `onThemeChange`. En modo
+controlado, `setTheme`, `setMode`, `toggleMode` y `applyPreset` no cambian nada
+por su cuenta: calculan la entrada siguiente y se la piden al padre con
+`onThemeChange(temaResuelto, entrada)`. Nunca te devuelve el `theme` que le
+pasas, así que no hay bucle. Sin `theme` (no controlado), `onThemeChange` avisa
+de cada tema aplicado, también al montar, como siempre.
+
+```tsx
+const [tema, setTema] = useState<ThemeInput>({ colors: { primary: '#0A1628', accent: '#0D9488' } });
+<ThemeProvider theme={tema} onThemeChange={(_, siguiente) => setTema(siguiente)}>…</ThemeProvider>
+```
+
+El provider vuelve a aplicar el tema cuando un plugin registra o quita tokens, y
+`applyTheme` retira las variables que escribió antes y ya no tocan. Con
+`storageKey`, lo guardado se comprueba al leerlo (admite `url()`, porque lo
+escribió la propia app) y, si no es un tema válido y seguro, se avisa y se descarta.
+`themeToPresetSource` añade `allowUrls: true` al código generado cuando el tema lo necesita.
+
 ### Evitar el parpadeo inicial
 
 `resolveTheme` es una función pura, de modo que el tema se puede precalcular y
@@ -77,10 +95,28 @@ baja();                        // al desactivarlo
 unregisterThemeSource('plugin-acme');   // o de golpe, todo lo suyo
 ```
 
+Cada función de baja quita **solo su propio registro**. Si otro plugin sustituyó
+el mismo id (`{ replace: true }`) o el mismo espacio de tokens, darse de baja no
+se lleva el suyo; y si el tuyo era el de arriba, vuelve el anterior.
+`unregisterThemePreset(id)` y `unregisterTokens(espacio)` siguen quitando el id
+entero.
+
 El registro **comprueba el tema antes de aceptarlo**: un color mal formado lo
 rechaza, y si el contraste no llega al mínimo avisa por consola diciendo qué
 combinación falla. `validateTheme(theme)` devuelve ese mismo informe si
 prefieres enseñarlo en tu interfaz.
+
+**Seguridad.** Casi todo el tema acaba en variables CSS (y `themeToCssText`, en
+un `<style>`), así que `validateTheme` comprueba el tipo de **cada** campo y
+rechaza como error los números no finitos, los enumerados desconocidos que irían
+tal cual al CSS (`mode`, `backdropMotion`, `focus.style`) y cualquier valor que
+pueda salir de su variable o del `<style>` (`<`, `{`, `}`, `;`, `\`, comentarios,
+`expression(`, `@import`…). `url()` (y `image-set()`…) solo se admite en
+`backdrop` y `vars`, y solo con `{ allowUrls: true }`: `registerThemePreset(preset,
+{ allowUrls: true })` para un tema de tu código; `themeFromJson` nunca lo admite.
+Como segunda barrera, `themeToCssVars`/`themeToCssText` omiten (con un aviso) los
+valores inseguros aunque el tema no se haya validado, y `themeToCssText` lanza si
+el selector lleva `<`, `{`, `}` o `;`.
 
 En React, `useThemePresets()` devuelve el catálogo y se repinta solo cuando
 entra o sale un tema. `detectPreset(theme)` dice cuál está activo (o `null` si
@@ -132,8 +168,8 @@ registerThemePreset({
   `focus` o `selection`, cada componente conserva el suyo.
 - **Fondo en movimiento**: `backdropMotion: 'drift'` desplaza despacio el `backdrop` (solo
   `transform`, sin repintar). Se corta con `prefers-reduced-motion` y con `motion.speed: 'none'`.
-- **Exportar e importar**: `themeToJson(tema)`, `themeFromJson(texto)` (solo datos, con los avisos de
-  `validateTheme`) y `themeToPresetSource({ id, label }, tema)`, que genera el
+- **Exportar e importar**: `themeToJson(tema)`, `themeFromJson(texto)` (solo datos, validados sin
+  `url()`: un valor peligroso es un error y no devuelve tema) y `themeToPresetSource({ id, label }, tema)`, que genera el
   `registerThemePreset(…)` listo para pegar. La story `ThemeEditor → Editor` los usa para ajustar
   cada eje en vivo.
 - `validateTheme` avisa de un cristal sin fondo o de texto ilegible sobre el cristal

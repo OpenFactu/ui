@@ -45,14 +45,30 @@ export const Tooltip: React.FC<TooltipProps> = (rawProps) => {
     [],
   );
 
+  const clearTimer = () => {
+    if (timerRef.current) clearTimeout(timerRef.current);
+    timerRef.current = null;
+  };
+  // Ratón y foco llaman los dos a `show`: sin limpiar antes, el primer temporizador quedaría huérfano y reabriría la
+  // burbuja después de `hide`.
   const show = () => {
     if (disabled) return;
-    timerRef.current = setTimeout(() => setIsOpen(true), delay);
+    clearTimer();
+    timerRef.current = setTimeout(() => { timerRef.current = null; setIsOpen(true); }, delay);
   };
   const hide = () => {
-    if (timerRef.current) clearTimeout(timerRef.current);
+    clearTimer();
     setIsOpen(false);
   };
+  const tooltipId = React.useId();
+  const visible = (isOpen || mounted) && !disabled;
+  // La descripción va en el elemento que recibe el foco (el hijo), que es lo que anuncia el lector de pantalla; si no
+  // es un único elemento, en el envoltorio. Solo mientras la burbuja está montada: apuntar a un id ausente es un error.
+  const describedBy = visible ? tooltipId : undefined;
+  const single = React.isValidElement<{ 'aria-describedby'?: string }>(children) && children.type !== React.Fragment ? children : null;
+  const trigger = single && describedBy
+    ? React.cloneElement(single, { 'aria-describedby': [single.props['aria-describedby'], describedBy].filter(Boolean).join(' ') })
+    : children;
 
   return (
     <>
@@ -63,14 +79,16 @@ export const Tooltip: React.FC<TooltipProps> = (rawProps) => {
         onMouseLeave={hide}
         onFocus={show}
         onBlur={hide}
+        aria-describedby={single ? undefined : describedBy}
       >
-        {children}
+        {trigger}
       </span>
-      {(isOpen || mounted) &&
-        !disabled &&
+      {visible &&
+        typeof document !== 'undefined' &&
         createPortal(
           <div
             ref={popoverRef}
+            id={tooltipId}
             role="tooltip"
             {...popoverProps}
             className={cn(

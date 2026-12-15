@@ -100,6 +100,9 @@ export function FilterBar({
                   ariaLabel={filter.label}
                   onChange={(v) => onFilterChange(filter.key, v)}
                   placeholder={filter.label}
+                  // «Todos» (valor vacío) se lee como lo que es, un rótulo atenuado como el de la fecha o el
+                  // buscador, no como un filtro puesto.
+                  renderValue={(o) => (o.value === '' ? <span className="text-[var(--fg-subtle,#657486)]">{o.label}</span> : o.label)}
                   {...filter.customize}
                   options={[
                     { value: '', label: filter.label },

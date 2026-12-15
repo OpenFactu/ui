@@ -63,6 +63,39 @@ export function fitBounds(bounds: Bounds, width: number, height: number, padding
   return { center: unproject({ x: (nw.x + se.x) / 2, y: (nw.y + se.y) / 2 }, 0), zoom };
 }
 
+/**
+ * Vista tras un movimiento de dos dedos, de `from` a `to` (posiciones en píxeles dentro de una ventana de `width × height`):
+ * el zoom cambia en la proporción de la distancia entre los dedos y el lugar que estaba bajo su punto medio pasa al punto
+ * medio nuevo. Así el mapa se desplaza con los dos dedos y no resbala bajo ellos mientras se pellizca.
+ */
+export function pinchView(
+  view: LatLng & { zoom: number }, from: readonly [Point, Point], to: readonly [Point, Point],
+  width: number, height: number, minZoom = 0, maxZoom = 22,
+): LatLng & { zoom: number } {
+  const mid = ([a, b]: readonly [Point, Point]) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  const span = ([a, b]: readonly [Point, Point]) => Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
+  const before = mid(from); const after = mid(to);
+  const zoom = clamp(view.zoom + Math.log2(span(to) / span(from)), minZoom, maxZoom);
+  const c = project(view, view.zoom);
+  const ratio = 2 ** (zoom - view.zoom);
+  // El punto del mundo bajo el punto medio de antes, llevado al zoom nuevo, queda bajo el punto medio de ahora.
+  const world = { x: (c.x + before.x - width / 2) * ratio, y: (c.y + before.y - height / 2) * ratio };
+  return { ...unproject({ x: world.x - (after.x - width / 2), y: world.y - (after.y - height / 2) }, zoom), zoom };
+}
+
+/**
+ * Si dos vistas se ven iguales: el centro se separa menos de `px` píxeles (al mayor de los dos zooms, por el camino corto
+ * del antimeridiano) y el zoom menos de `zoom`. Sirve para reconocer una vista propia que la app devuelve redondeada.
+ */
+export function nearView(a: LatLng & { zoom: number }, b: LatLng & { zoom: number }, tolerance: { px?: number; zoom?: number } = {}): boolean {
+  const { px = 2, zoom = 0.001 } = tolerance;
+  if (Math.abs(a.zoom - b.zoom) >= zoom) return false;
+  const z = Math.max(a.zoom, b.zoom); const size = worldSize(z);
+  const pa = project(a, z); const pb = project(b, z);
+  let dx = Math.abs(pa.x - pb.x) % size; dx = Math.min(dx, size - dx);
+  return Math.hypot(dx, pa.y - pb.y) < px;
+}
+
 /** Límites que contienen todos los puntos. */
 export function boundsOf(points: readonly LatLng[]): Bounds | null {
   if (!points.length) return null;

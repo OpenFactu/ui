@@ -164,6 +164,40 @@ test('tree: visible nodes, tri-state checks, toggle and filter with ancestors', 
   assert.equal(tree.filterTree(nodes, 'nada que ver').nodes.length, 0);
 });
 
+test('tree: con una hoja desactivada sin marcar, el padre se puede desmarcar', () => {
+  const nodes = [{ id: 'a', label: 'Ventas', children: [{ id: 'a1', label: 'Facturas' }, { id: 'a2', label: 'Albaranes' }, { id: 'a3', label: 'Bloqueado', disabled: true }] }];
+  let checked = tree.toggleChecked(nodes, new Set(), 'a');
+  assert.deepEqual([...checked].sort(), ['a1', 'a2']);
+  assert.equal(tree.checkStates(nodes, checked).get('a'), 'indeterminate');
+  checked = tree.toggleChecked(nodes, checked, 'a');
+  assert.equal(checked.size, 0, 'todas las hojas activas marcadas: pulsar desmarca');
+  // Una hoja desactivada marcada se queda como está en los dos sentidos.
+  checked = tree.toggleChecked(nodes, new Set(['a3']), 'a');
+  assert.deepEqual([...checked].sort(), ['a1', 'a2', 'a3']);
+  assert.deepEqual([...tree.toggleChecked(nodes, checked, 'a')], ['a3']);
+  // A medias entre las activas: se completa.
+  assert.deepEqual([...tree.toggleChecked(nodes, new Set(['a1']), 'a')].sort(), ['a1', 'a2']);
+});
+
+test('tree: una rama abierta por el filtro se puede cerrar', () => {
+  const expanded = tree.effectiveExpanded(['x'], ['b', 'b1'], new Set(['b1']));
+  assert.deepEqual([...expanded].sort(), ['b', 'x']);
+  assert.deepEqual([...tree.effectiveExpanded([], ['b'], new Set())], ['b']);
+  assert.deepEqual([...tree.effectiveExpanded(['b'], ['b'], new Set(['b']))], ['b'], 'si la abrió la persona, sigue abierta');
+});
+
+test('virtual: las alturas se guardan con el texto de la clave, como las compara React', () => {
+  assert.equal(virtual.heightKey(42), '42');
+  assert.equal(virtual.heightKey('42'), '42', 'una clave «42» de texto encuentra la altura que se midió (data-vkey="42")');
+  assert.notEqual(virtual.heightKey(''), virtual.heightKey(0), '«» y 0 son filas distintas');
+  const prev = new Map([['1', 30]]);
+  assert.equal(virtual.mergeHeights(prev, [['1', 30]]), prev, 'sin cambios devuelve el mismo mapa');
+  assert.equal(virtual.mergeHeights(prev, [['2', 0]]), prev, 'un 0 (fila desmontada, lista oculta) no se guarda');
+  const next = virtual.mergeHeights(prev, [['1', 44], ['', 20], ['0', 10]]);
+  assert.deepEqual([...next], [['1', 44], ['', 20], ['0', 10]]);
+  assert.deepEqual([...prev], [['1', 30]], 'no toca el anterior');
+});
+
 test('virtual: offsets, binary search and visible range with variable heights', () => {
   const heights = [20, 40, 20, 100, 20, 20];
   const { offsets, total } = virtual.buildOffsets(heights.length, (i) => heights[i]);
@@ -281,6 +315,46 @@ test('calendar: month grid, shifts, ranges, presets, countdown and heatmap', () 
   assert.equal(cell('2026-01-05').level, 1);
   assert.equal(cell('2026-01-06').level, 0);
   assert.deepEqual(heat.months, [{ column: 0, y: 2026, m: 1 }]);
+});
+
+test('calendar: el día alcanzable con Tab está a la vista y se puede elegir', () => {
+  const cal = require('../src/components/internal/calendar.ts');
+  assert.equal(cal.lastDayOf(2026, 2), '2026-02-28');
+  assert.equal(cal.clampIso('2026-05-01', '2026-05-10'), '2026-05-10');
+  assert.equal(cal.clampIso('2026-05-20', null, '2026-05-10'), '2026-05-10');
+  assert.equal(cal.reachableDay('2026-05-15', '2026-05-01', '2026-05-31'), '2026-05-15');
+  assert.equal(cal.reachableDay('2026-05-15', '2026-05-01', '2026-05-31', '2026-05-20'), '2026-05-20', 'hoy antes de min: el primer día permitido');
+  assert.equal(cal.reachableDay('2026-04-30', '2026-06-01', '2026-07-31'), '2026-06-01', 'tras avanzar de mes con la cabecera');
+  assert.equal(cal.reachableDay('2026-09-01', '2026-06-01', '2026-07-31'), '2026-07-31');
+  assert.equal(cal.reachableDay('2026-05-15', '2026-05-01', '2026-05-31', '2026-06-02'), null, 'ningún día del mes se puede elegir');
+  assert.equal(cal.reachableDay('2026-05-15', '2026-05-01', '2026-05-31', null, '2026-05-03'), '2026-05-03');
+});
+
+test('TimePicker: al escribir, el resaltado va a la opción más cercana', () => {
+  const { closestTimeOption } = require('../src/components/TimePicker.tsx');
+  const options = ['09:00', '09:15', '09:30', '09:45', '10:00'];
+  assert.equal(closestTimeOption(options, '09:40'), 3);
+  assert.equal(closestTimeOption(options, '09:22'), 1, 'a la misma distancia… no: 7 frente a 8 minutos');
+  assert.equal(closestTimeOption(options, '09:07'), 0);
+  assert.equal(closestTimeOption(['09:00', '09:30'], '09:15'), 0, 'empate: la anterior');
+  assert.equal(closestTimeOption(options, '23:00'), 4);
+  assert.equal(closestTimeOption([], '09:00'), -1);
+});
+
+test('SearchableSelect agrupado: el teclado recorre las opciones en el orden en que se ven', () => {
+  const { filterSearchableOptions, orderSearchableOptions } = require('../src/components/SearchableSelect.tsx');
+  const options = [
+    { value: 'coche', label: 'Coche azul', group: 'A' },
+    { value: 'avion', label: 'Avión', group: 'A' },
+    { value: 'bus', label: 'Autobús', group: 'B' },
+  ];
+  const filtered = filterSearchableOptions(options, 'a');
+  assert.deepEqual(filtered.map((o) => o.value), ['avion', 'bus', 'coche'], 'primero las que empiezan por «a»');
+  const ordered = orderSearchableOptions(filtered, true);
+  assert.deepEqual(ordered.map((o) => o.value), ['avion', 'coche', 'bus'], 'como se pintan: grupo A y luego B');
+  // La segunda opción resaltada (flecha abajo) es la segunda que se ve; antes Intro elegía «Autobús».
+  assert.equal(ordered[1].label, 'Coche azul');
+  assert.deepEqual(orderSearchableOptions(filtered, false).map((o) => o.value), ['avion', 'bus', 'coche']);
 });
 
 test('time parsing accepts the ways people type hours', () => {

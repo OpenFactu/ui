@@ -14,8 +14,8 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -26,16 +26,28 @@ jobs:
       - run: npm run build
 
   # Las sondas de Playwright contra Ladle, con el Chrome que ya trae la imagen.
+  # Tres trabajos en paralelo: en serie pasaban de los 45 minutos y se cancelaban.
   browser:
     needs: checks
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: sondas
+            run: npm run test:browser
+          - name: chat
+            run: npm run test:chat
+          - name: accesibilidad
+            run: npm run check:a11y && npm run check:contrast
+    name: browser (${{ matrix.name }})
     env:
       CHROME_PATH: /usr/bin/google-chrome
       LADLE_URL: http://localhost:61000
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -45,13 +57,10 @@ jobs:
           npm run dev > ladle.log 2>&1 &
           for i in $(seq 1 60); do curl -sf "$LADLE_URL" > /dev/null && exit 0; sleep 2; done
           cat ladle.log; exit 1
-      - run: npm run test:browser
-      - run: npm run test:chat
-      - run: npm run check:a11y
-      - run: npm run check:contrast
-      - uses: actions/upload-artifact@v4
+      - run: ${{ matrix.run }}
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: capturas-de-las-sondas
+          name: capturas-de-las-sondas-${{ matrix.name }}
           path: .shots
           retention-days: 7

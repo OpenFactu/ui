@@ -3,8 +3,11 @@
 Librería de componentes React del sistema de diseño Keirost.
 
 ```bash
-npm install @openfactu/ui
+npm install @openfactu/ui react react-dom react-router-dom
 ```
+
+`react`, `react-dom` y `react-router-dom` (7) los pone la aplicación: así solo hay una copia de cada uno y los
+enlaces de `Breadcrumbs`, `List` y `NavItem` usan el mismo `Router` que ella.
 
 ## Puesta en marcha
 

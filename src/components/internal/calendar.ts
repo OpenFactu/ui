@@ -42,6 +42,29 @@ export function shiftMonth(y: number, m: number, delta: number): { y: number; m:
   return { y: Math.floor(index / 12), m: (index % 12 + 12) % 12 + 1 };
 }
 
+/** Último día de un mes (1–12) en ISO. */
+export const lastDayOf = (y: number, m: number) => isoDate(y, m, new Date(y, m, 0).getDate());
+
+/** Lleva una fecha ISO dentro de `[min, max]` (los extremos que falten no limitan). */
+export function clampIso(iso: string, min?: string | null, max?: string | null): string {
+  if (min && iso < min) return min;
+  if (max && iso > max) return max;
+  return iso;
+}
+
+/**
+ * Día que se alcanza con Tab en un calendario (el único con `tabIndex=0`): el enfocado, llevado dentro de lo que se ve
+ * (`from`–`to`) y de lo que se puede elegir (`min`–`max`). Sin esto, con el enfocado desactivado (hoy, con un `min`
+ * posterior) o fuera de la vista (tras cambiar de mes con las flechas de la cabecera), ningún día era alcanzable.
+ * `null` si no hay ningún día habilitado a la vista.
+ */
+export function reachableDay(focused: string, from: string, to: string, min?: string | null, max?: string | null): string | null {
+  const lo = min && min > from ? min : from;
+  const hi = max && max < to ? max : to;
+  if (lo > hi) return null;
+  return clampIso(focused, lo, hi);
+}
+
 /**
  * Semanas de un mes (mes de 1 a 12), completas con los días del mes anterior y siguiente. La semana empieza el lunes
  * (`weekStartsOn = 1`) o el domingo (`0`).

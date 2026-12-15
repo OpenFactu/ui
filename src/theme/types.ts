@@ -161,12 +161,16 @@ export interface ThemeFocus {
   /** Por defecto, el acento. */
   color?: string;
   style?: 'solid' | 'dashed' | 'dotted';
+  /** `false` conserva la definición sin activarla. Por defecto, definir el foco lo activa. */
+  enabled?: boolean;
 }
 
 /** Color de la selección de texto (`::selection`). */
 export interface ThemeSelection {
   background?: string;
   color?: string;
+  /** `false` conserva la definición sin activarla. Por defecto, definirla la activa. */
+  enabled?: boolean;
 }
 
 /** Densidad: escala el espaciado de Tailwind (`p-4`, `gap-2`, `h-9`…) mediante el preset. */
@@ -210,6 +214,8 @@ export interface Theme {
   /**
    * Fondo de la aplicación: cualquier valor de `background` (degradados, malla,
    * `url()`). Es lo que el cristal difumina. Sin él, un tema glass se ve como uno plano.
+   * `url()` solo vale en temas escritos en código: `themeFromJson` y `validateTheme` lo rechazan
+   * salvo con `allowUrls` (ver `registerThemePreset`).
    */
   backdrop?: string;
   /** `drift` mueve despacio el fondo (solo transform; se apaga con movimiento reducido o `motion.speed: 'none'`). */

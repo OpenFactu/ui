@@ -71,6 +71,9 @@ export function checkStates(nodes: readonly TreeNode[], checked: ReadonlySet<str
 /**
  * Marca o desmarca un nodo con todo su subárbol. El conjunto guarda solo **hojas** (y nodos sin hijos cargados): los
  * padres se deducen con `checkStates`. Los nodos desactivados no cambian.
+ *
+ * Se decide sobre las hojas que se pueden cambiar: si ya están todas marcadas, se desmarcan. Mirar el estado del padre
+ * no vale, porque una hoja desactivada sin marcar lo deja siempre «a medias» y nunca se podría desmarcar.
  */
 export function toggleChecked(nodes: readonly TreeNode[], checked: ReadonlySet<string>, id: string): Set<string> {
   const { byId } = indexTree(nodes);
@@ -78,10 +81,19 @@ export function toggleChecked(nodes: readonly TreeNode[], checked: ReadonlySet<s
   const next = new Set(checked);
   if (!node) return next;
   const leaves = descendantIds(node).map((d) => byId.get(d)!).filter((n) => !n.children?.length && !n.disabled).map((n) => n.id);
-  const state = checkStates(nodes, checked).get(id);
-  const turnOn = state !== 'checked';
+  const turnOn = !leaves.every((leaf) => checked.has(leaf));
   leaves.forEach((leaf) => (turnOn ? next.add(leaf) : next.delete(leaf)));
   return next;
+}
+
+/**
+ * Nodos expandidos de verdad: los que expandió la persona más los que abre el filtro para enseñar una coincidencia,
+ * menos los de este último grupo que la persona ha vuelto a cerrar (con ← o pulsando) mientras el filtro sigue igual.
+ */
+export function effectiveExpanded(expanded: Iterable<string>, filterExpand: Iterable<string>, collapsed: ReadonlySet<string>): Set<string> {
+  const out = new Set(expanded);
+  for (const id of filterExpand) if (!collapsed.has(id)) out.add(id);
+  return out;
 }
 
 /**

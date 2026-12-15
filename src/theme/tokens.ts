@@ -20,7 +20,8 @@ import {
 } from './derive';
 import { fontOptionFor } from './fonts';
 import { MOTION_CHARACTERS, MOTION_ROLES, resolveSpring, type MotionCharacter, type MotionRole } from '../motion/presets';
-import { springToCubic, springToLinear, springToParams, type SpringConfig } from '../motion/spring';
+import { settleableSpring, springToCubic, springToLinear, springToParams, type SpringConfig } from '../motion/spring';
+import { isCssVarName, unsafeCssValue } from './safety';
 
 /** Acento de fábrica: si no cambia, se conserva su escala afinada a mano. */
 const DEFAULT_ACCENT = '#0d9488';
@@ -167,7 +168,8 @@ export const DEFAULT_THEME: ResolvedTheme = {
 /** Presets con nombre de densidad y de velocidad: el tema también acepta el número directamente. */
 export const DENSITY_SCALES = { compact: 0.88, normal: 1, comfortable: 1.12 } as const;
 export const MOTION_SPEEDS = { none: 0, fast: 0.6, normal: 1, slow: 1.6 } as const;
-const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+/** Acota a [min, max]; un `NaN` (un número que no lo era) cae en `min` en vez de llegar al CSS. */
+const clamp = (value: number, min: number, max: number) => (Number.isNaN(value) ? min : Math.min(max, Math.max(min, value)));
 function resolveDensity(density: Theme['density'], fallback: number): number {
   if (density === undefined) return fallback;
   return clamp(typeof density === 'number' ? density : DENSITY_SCALES[density] ?? 1, 0.6, 1.6);
@@ -179,7 +181,8 @@ function resolveMotion(motion: Theme['motion'], fallback: ResolvedTheme['motion'
   // Cambiar de carácter reemplaza los muelles; si solo se retoca un papel, se parte de los actuales.
   const own = motion?.character ? motionFromCharacter(character) : fallback;
   const springs = { ...own.springs };
-  for (const role of MOTION_ROLES) if (motion?.springs?.[role] !== undefined) springs[role] = resolveSpring(motion.springs[role]!);
+  // `settleableSpring`: una amortiguación 0 (o casi) se sube al mínimo que deja al muelle pararse; `validateTheme` avisa.
+  for (const role of MOTION_ROLES) if (motion?.springs?.[role] !== undefined) springs[role] = settleableSpring(resolveSpring(motion.springs[role]!));
   return {
     speed,
     easing: motion?.easing ?? fallback.easing,
@@ -201,11 +204,12 @@ function resolveMaterial(material: Theme['material'], fallback: ResolvedTheme['m
 }
 function resolveFocus(focus: Theme['focus'], fallback: ResolvedTheme['focus']): ResolvedTheme['focus'] {
   if (!focus) return fallback;
-  return { width: clamp(focus.width ?? fallback.width, 1, 6), offset: clamp(focus.offset ?? fallback.offset, 0, 8), color: focus.color ?? fallback.color, style: focus.style ?? fallback.style, enabled: true };
+  // `enabled` explícito se respeta: así un tema ya resuelto, pasado otra vez como entrada, se resuelve en sí mismo.
+  return { width: clamp(focus.width ?? fallback.width, 1, 6), offset: clamp(focus.offset ?? fallback.offset, 0, 8), color: focus.color ?? fallback.color, style: focus.style ?? fallback.style, enabled: focus.enabled ?? true };
 }
 function resolveSelection(selection: Theme['selection'], fallback: ResolvedTheme['selection']): ResolvedTheme['selection'] {
   if (!selection) return fallback;
-  return { background: selection.background ?? fallback.background, color: selection.color ?? fallback.color, enabled: true };
+  return { background: selection.background ?? fallback.background, color: selection.color ?? fallback.color, enabled: selection.enabled ?? true };
 }
 /** ¿El tema pide superficies de cristal? Con los valores de fábrica no se activa nada. */
 export const isGlassTheme = (theme: ResolvedTheme): boolean => theme.material.blur > 0 || theme.material.alpha < 1;
@@ -231,7 +235,7 @@ export function themeToAttrs(theme: ResolvedTheme): Record<string, string> {
 /** Física, duración y curvas de un carácter: lo que `DEFAULT_THEME` y `resolveMotion` parten de él. */
 function motionFromCharacter(id: MotionCharacter) {
   const character = MOTION_CHARACTERS[id];
-  const springs = Object.fromEntries(MOTION_ROLES.map(role => [role, resolveSpring(character.springs[role])])) as Record<MotionRole, Required<SpringConfig>>;
+  const springs = Object.fromEntries(MOTION_ROLES.map(role => [role, settleableSpring(resolveSpring(character.springs[role]))])) as Record<MotionRole, Required<SpringConfig>>;
   return { character: id, springs, stagger: character.stagger, enterScale: character.enterScale, enterBlur: character.enterBlur };
 }
 
@@ -465,8 +469,34 @@ export function resolveTheme(input?: ThemeInput, base: ResolvedTheme = DEFAULT_T
   };
 }
 
-/** Convierte un tema resuelto en el mapa `--variable` → valor. */
+const rejected = new Set<string>();
+/**
+ * Defensa en profundidad: aunque `validateTheme` ya filtra los temas de fuera, nada que pueda salir de un valor CSS o
+ * de un `<style>` llega a las variables. Lo rechazado se omite (la variable conserva el valor de la hoja de estilos) y
+ * se avisa una vez. `url()` solo se admite en `backdrop` y en `vars`, que lo documentan.
+ */
+function safeVars(vars: ThemeCssVars, allowUrls: (key: string) => boolean): ThemeCssVars {
+  const out: ThemeCssVars = {};
+  for (const [key, raw] of Object.entries(vars)) {
+    const value = String(raw);
+    const problem = !isCssVarName(key) ? 'no es un nombre de variable CSS válido' : unsafeCssValue(value, { allowUrls: allowUrls(key) });
+    if (problem) {
+      const id = `${key}\u0000${value}`;
+      if (!rejected.has(id)) { rejected.add(id); console.warn(`[openfactu/ui] Tema: se omite «${key}» (${problem}).`); }
+      continue;
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+/** Convierte un tema resuelto en el mapa `--variable` → valor. Los valores inseguros se omiten (ver `unsafeCssValue`). */
 export function themeToCssVars(theme: ResolvedTheme): ThemeCssVars {
+  const own = new Set(['--k-app-backdrop', ...Object.keys(theme.vars)]);
+  return safeVars(rawCssVars(theme), (key) => own.has(key));
+}
+
+function rawCssVars(theme: ResolvedTheme): ThemeCssVars {
   const { colors, typography, radius, shadows, zIndex, material, backdrop, density, motion, border, focus, selection } = theme;
   const rgb = (hex: string) => rgbToSpaceString(hexToRgb(hex));
 
@@ -599,8 +629,13 @@ export function themeToCssVars(theme: ResolvedTheme): ThemeCssVars {
   };
 }
 
-/** Texto CSS listo para un `<style>` — útil en SSR o para evitar el parpadeo inicial. */
+/**
+ * Texto CSS listo para un `<style>` — útil en SSR o para evitar el parpadeo inicial. Los valores salen ya filtrados por
+ * `themeToCssVars`; el selector lo pone quien llama y no puede llevar nada que cierre la regla o el `<style>`.
+ */
 export function themeToCssText(theme: ResolvedTheme, selector = ':root'): string {
+  // eslint-disable-next-line no-control-regex
+  if (/[<{};\u0000-\u001f]|\/\*/.test(selector)) throw new Error(`[openfactu/ui] Selector no válido para themeToCssText: «${selector}».`);
   const body = Object.entries(themeToCssVars(theme))
     .map(([key, value]) => `  ${key}: ${value};`)
     .join('\n');

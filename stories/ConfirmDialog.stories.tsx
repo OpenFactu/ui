@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { Story } from '@ladle/react';
 import { ConfirmDialog } from '../src/components/ConfirmDialog';
 import { Button } from '../src/components/Button';
+import { usePopup } from '../src/context/PopupContext';
 
 export const Peligro: Story = () => {
   const [open, setOpen] = React.useState(false);
@@ -49,3 +50,26 @@ export const Neutro: Story = () => {
     </>
   );
 };
+
+/** `closeAll()` resuelve las preguntas pendientes como descartadas: `await confirm()` devuelve `false`. */
+export const CerrarTodos: Story = () => {
+  const popup = usePopup();
+  const [resultado, setResultado] = React.useState('—');
+  const preguntar = async () => {
+    setResultado('esperando…');
+    setTimeout(() => popup.closeAll(), 1500);
+    try {
+      const ok = await popup.confirm({ title: 'Sesión a punto de caducar', message: 'Se cerrará sola en un momento.' });
+      setResultado(`confirm → ${ok}`);
+    } finally {
+      setResultado((r) => `${r} · finally`);
+    }
+  };
+  return (
+    <div className="flex items-center gap-3">
+      <Button onClick={preguntar}>Preguntar y cerrar todo</Button>
+      <span data-testid="resultado" className="text-[13px]">{resultado}</span>
+    </div>
+  );
+};
+CerrarTodos.storyName = 'Cerrar todos';

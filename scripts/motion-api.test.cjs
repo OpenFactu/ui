@@ -424,3 +424,22 @@ test('Motion en servidor: drag fija touch-action y sus props no llegan al DOM', 
   assert.match(html, /touch-action:pan-y/);
   assert.doesNotMatch(html, /drag|layout=/i);
 });
+
+test('springDriver: sin amortiguación también termina, a los MAX_SETTLE segundos como mucho, en el destino', () => {
+  const { MAX_SETTLE } = require('../src/motion/spring.ts');
+  for (const damping of [0, -1, 0.0001]) {
+    const d = springDriver({ from: 0, to: 100, config: { stiffness: 300, damping } });
+    let t = 0;
+    while (!d(t).done && t < 60) t += 1 / 60;
+    assert.ok(t <= MAX_SETTLE + 1 / 60, `damping ${damping}: ${t} s`);
+    assert.deepEqual(d(t), { value: 100, velocity: 0, done: true });
+  }
+  const forever = springDriver({ from: 0, to: 1, config: { stiffness: 300, damping: 0 } });
+  assert.deepEqual(forever(MAX_SETTLE), { value: 1, velocity: 0, done: true }, 'hard stop even if the physics still moved');
+  // Con repeticiones y fotogramas también acaba (antes repeatDriver pedía el estado en t = MAX_SAFE_INTEGER).
+  const make = (from, to, v) => springDriver({ from, to, velocity: v, config: { stiffness: 300, damping: 0 } });
+  const keyed = keyframesDriver([0, 10, 5], make);
+  assert.ok(keyed.duration <= 2 * MAX_SETTLE + 1e-9 && keyed(keyed.duration).done);
+  const looped = repeatDriver(make(0, 1, 0), { repeat: 2, repeatType: 'reverse', backward: make(1, 0, 0) });
+  assert.deepEqual(looped(1e9), { value: 1, velocity: 0, done: true });
+});

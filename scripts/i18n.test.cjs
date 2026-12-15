@@ -90,3 +90,52 @@ test('IA: los alias de siempre y la prop gana al catálogo', () => {
     React.createElement(Probe), React.createElement(Probe, { over: { send: 'Prop' } }));
   assert.equal(html, '<b>Send</b><b>Prop</b>');
 });
+
+test('registro: lo que no tiene la forma del español se descarta y sale el texto de respaldo', () => {
+  const malformed = {
+    table: { empty: null },                                      // null donde hay un texto
+    common: { close: { one: 'x' }, cancel: 42, save: ['a'] },     // plural sin other, número, lista donde hay texto
+    dates: { months: ['Jan'], weekdays: 'x', units: { days: { one: 'day' } } }, // lista corta, texto por lista, plural sin other
+    calendar: 'plano',                                            // un texto donde hay un espacio entero
+  };
+  const [off, warns] = silence(() => i18n.registerTranslations('xx', malformed, { source: 'test-malformed' }));
+  try {
+    assert.ok(warns.length >= 8, warns.join('\n'));
+    const m = i18n.getMessages('xx');
+    assert.equal(m.table.empty, i18n.esMessages.table.empty);
+    assert.equal(m.common.close, 'Cerrar'); assert.equal(m.common.cancel, 'Cancelar'); assert.equal(m.common.save, 'Guardar');
+    assert.equal(m.dates.months.length, 12); assert.equal(m.dates.weekdays.length, 7);
+    assert.deepEqual(m.dates.units.days, i18n.esMessages.dates.units.days);
+    assert.equal(typeof m.calendar, 'object');
+    // Y lo que está bien formado sigue entrando, también en un proveedor.
+    const html = render(i18n.I18nProvider, { locale: 'xx', messages: { common: { close: 'Fermer', cancel: null } } },
+      React.createElement(Show, { k: 'common.close' }), React.createElement(Show, { k: 'common.cancel' }), React.createElement(Show, { k: 'table.empty' }));
+    assert.equal(html, `<span>Fermer</span><span>Cancelar</span><span>${i18n.esMessages.table.empty}</span>`);
+  } finally {
+    off();
+  }
+});
+
+test('formatMessage no lanza con valores que no son texto', () => {
+  assert.equal(i18n.formatMessage(null), '');
+  assert.equal(i18n.formatMessage({ nope: 1 }), '');
+  assert.equal(i18n.formatMessage(12), '12');
+  assert.equal(i18n.formatMessage({ one: 5, other: '# filas' }, { count: 1 }), '1 filas', 'una forma que no es texto cae en other');
+  assert.equal(i18n.formatMessage(['a', null, 'b']), 'a, b');
+  assert.equal(i18n.pickPlural({ other: 'x' }, Number.NaN), 'x');
+});
+
+test('registro: un idioma sin plurales puede poner un texto donde el español tiene un plural', () => {
+  const [off, warns] = silence(() => i18n.registerTranslations('ja', { dates: { units: { days: '#日' } } }, { source: 'test-ja' }));
+  try {
+    assert.equal(i18n.getMessages('ja').dates.units.days, '#日');
+    assert.deepEqual(warns.filter((w) => w.includes('dates.units.days')), []);
+    assert.equal(i18n.formatMessage('{count}日', { count: 3 }, 'ja'), '3日');
+    // Lo contrario no: un plural donde el español tiene un texto rompería quien lo pinta directamente.
+    const [off2] = silence(() => i18n.registerTranslations('ja', { common: { close: { other: '閉じる' } } }, { source: 'test-ja' }));
+    assert.equal(i18n.getMessages('ja').common.close, 'Cerrar');
+    off2();
+  } finally {
+    off();
+  }
+});

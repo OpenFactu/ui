@@ -4,6 +4,7 @@ import { capitalizar, isoDate } from '../internal/fechas';
 import * as React from 'react';
 import { adaptivePortal } from './internal/MobileOverlay';
 import { useCalendarSwipe } from './internal/useCalendarSwipe';
+import { reachableDay } from './internal/calendar';
 import { resolveMobilePresentation, type MobilePresentation } from './internal/mobilePresentation';
 import { useIsMobile } from '../hooks/useMediaQuery';
 import { UiIcon } from '../icons';
@@ -218,19 +219,32 @@ export const DatePicker: React.FC<DatePickerProps> = ({
     close();
   };
 
+  /** Cambia de mes; el día enfocado se queda en el último del mes si no existe en él (del 31 de enero, a febrero). */
   const shiftMonth = (delta: number) => {
     const next = addMonths(viewYear, viewMonth, delta);
     setVisible(next.y, next.m);
+    setFocusedDay((d) => (d == null ? d : Math.min(d, daysInMonth(next.y, next.m))));
   };
+
+  // El único día con `tabIndex=0`: el enfocado (o el elegido si está en este mes, o el 1), dentro del mes y de
+  // `min`–`max`. Si cae en un día desactivado, el más cercano que se pueda elegir; `null` si no hay ninguno.
+  const monthDays = daysInMonth(viewYear, viewMonth);
+  const baseDay = Math.min(focusedDay ?? (selected && selected.y === viewYear && selected.m === viewMonth ? selected.d : 1), monthDays);
+  const tabIso = reachableDay(toISO(viewYear, viewMonth, baseDay), toISO(viewYear, viewMonth, 1), toISO(viewYear, viewMonth, monthDays), min, max);
+  const tabDay = tabIso ? Number(tabIso.slice(8)) : null;
 
   // ── Navegación con teclado sobre la rejilla de días ──────────────────
   const handleGridKeyDown = (event: React.KeyboardEvent) => {
     if (view !== 'days') return;
     const total = daysInMonth(viewYear, viewMonth);
-    const current = focusedDay ?? selected?.d ?? 1;
+    const current = tabDay ?? focusedDay ?? selected?.d ?? 1;
 
     const moveTo = (day: number) => {
       event.preventDefault();
+      // Un día desactivado (fuera de `min`–`max`) no puede recibir el foco: no se mueve.
+      const target = day < 1 ? addMonths(viewYear, viewMonth, -1) : day > total ? addMonths(viewYear, viewMonth, 1) : { y: viewYear, m: viewMonth };
+      const targetDay = day < 1 ? daysInMonth(target.y, target.m) + day : day > total ? day - total : day;
+      if (isDayDisabled(toISO(target.y, target.m, targetDay))) return;
       if (day < 1) {
         const prev = addMonths(viewYear, viewMonth, -1);
         setVisible(prev.y, prev.m);
@@ -264,18 +278,21 @@ export const DatePicker: React.FC<DatePickerProps> = ({
         moveTo(total);
         break;
       case 'PageUp':
+      case 'PageDown': {
         event.preventDefault();
-        shiftMonth(event.shiftKey ? -12 : -1);
+        const delta = (event.key === 'PageUp' ? -1 : 1) * (event.shiftKey ? 12 : 1);
+        const next = addMonths(viewYear, viewMonth, delta);
+        // A un mes sin ningún día que se pueda elegir no se va: el foco no tendría dónde quedarse.
+        if (isMonthDisabled(next.y, next.m)) break;
+        setVisible(next.y, next.m);
+        setFocusedDay(Math.min(current, daysInMonth(next.y, next.m)));
         break;
-      case 'PageDown':
-        event.preventDefault();
-        shiftMonth(event.shiftKey ? 12 : 1);
-        break;
+      }
       case 'Enter':
       case ' ':
-        if (focusedDay) {
+        if (tabDay) {
           event.preventDefault();
-          selectDay(focusedDay);
+          selectDay(tabDay);
         }
         break;
     }
@@ -283,11 +300,11 @@ export const DatePicker: React.FC<DatePickerProps> = ({
 
   // Mantener el foco real sobre el día resaltado al navegar con flechas.
   React.useEffect(() => {
-    if (!isOpen || view !== 'days' || focusedDay == null) return;
+    if (!isOpen || view !== 'days' || focusedDay == null || tabDay == null) return;
     gridRef.current
-      ?.querySelector<HTMLButtonElement>(`[data-day="${focusedDay}"]`)
+      ?.querySelector<HTMLButtonElement>(`[data-day="${tabDay}"]`)
       ?.focus({ preventScroll: true });
-  }, [isOpen, view, focusedDay, viewMonth, viewYear]);
+  }, [isOpen, view, focusedDay, tabDay, viewMonth, viewYear]);
 
   // ── Cabecera ────────────────────────────────────────────────────────
   const yearPageStart = Math.floor(viewYear / YEARS_PER_PAGE) * YEARS_PER_PAGE;
@@ -378,7 +395,7 @@ export const DatePicker: React.FC<DatePickerProps> = ({
               type="button"
               data-day={d}
               disabled={isDayDisabled(iso)}
-              tabIndex={focusedDay === d || (focusedDay == null && d === 1) ? 0 : -1}
+              tabIndex={d === tabDay ? 0 : -1}
               aria-selected={isSelected}
               aria-current={isToday ? 'date' : undefined}
               onClick={() => selectDay(d)}

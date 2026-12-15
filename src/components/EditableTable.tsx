@@ -80,6 +80,8 @@ export interface EditableTableProps<T>
   onEditingIdChange?: (id: string | number | null) => void;
 }
 
+const EMPTY_ROWS: never[] = [];
+
 /** Lee el campo que escribe una columna. */
 function fieldOf<T>(col: EditableColumn<T>): string | undefined {
   if (col.field) return col.field;
@@ -101,7 +103,7 @@ function fieldOf<T>(col: EditableColumn<T>): string | undefined {
 export function EditableTable<T extends Record<string, any>>({
   responsive = 'scroll',
   columns,
-  data,
+  data: dataProp,
   onSave,
   onDelete,
   onAddRow,
@@ -116,10 +118,17 @@ export function EditableTable<T extends Record<string, any>>({
   ...tableProps
 }: EditableTableProps<T>) {
   const { messages: m } = useI18n();
+  const data = dataProp ?? (EMPTY_ROWS as T[]);
   const addLabel = addLabelProp ?? m.editableTable.addRow;
+  // La misma clave que la tabla: la posición en `data`, no la de la página u orden en que se pinta. Con la de la página,
+  // ordenar o paginar hacía que la fila en edición y la que se buscaba al guardar no fueran la misma.
+  const sourceIndices = React.useMemo(() => new Map(data.map((item, index) => [item, index])), [data]);
   const getKey = React.useCallback(
-    (item: T, idx: number): string | number => rowKey?.(item, idx) ?? item?.id ?? idx,
-    [rowKey],
+    (item: T, idx: number): string | number => {
+      const sourceIndex = sourceIndices.get(item) ?? idx;
+      return rowKey?.(item, sourceIndex) ?? item?.id ?? sourceIndex;
+    },
+    [rowKey, sourceIndices],
   );
 
   const [internalEditingId, setInternalEditingId] = React.useState<string | number | null>(null);
@@ -132,23 +141,28 @@ export function EditableTable<T extends Record<string, any>>({
   /** Copia de trabajo mientras se edita una fila, para poder cancelar. */
   const [draft, setDraft] = React.useState<T | null>(null);
   const [saving, setSaving] = React.useState(false);
+  /** La fila tal y como era al empezar a editarla: es la que recibe `onSave` como `original`. */
+  const originalRef = React.useRef<T | null>(null);
 
   const startEdit = (row: T, key: string | number) => {
+    originalRef.current = row;
     setDraft({ ...row });
     setEditingId(key);
   };
 
   const cancelEdit = () => {
+    originalRef.current = null;
     setDraft(null);
     setEditingId(null);
   };
 
   const commitEdit = async () => {
     if (!draft) return;
-    const original = data.find((r, i) => getKey(r, i) === editingId);
+    const original = originalRef.current ?? data.find((r, i) => getKey(r, i) === editingId);
     setSaving(true);
     try {
       await onSave?.(draft, original ?? draft);
+      originalRef.current = null;
       setDraft(null);
       setEditingId(null);
     } finally {
@@ -162,6 +176,8 @@ export function EditableTable<T extends Record<string, any>>({
     if (mode === 'cell') {
       onChange?.({ ...row, [field]: value }, field, value);
     } else {
+      // Con `editingId` controlado desde fuera no se pasa por `startEdit`: la primera escritura fija el original.
+      if (!draft) originalRef.current = row;
       setDraft((prev) => ({ ...(prev ?? row), [field]: value }) as T);
     }
   };
@@ -321,13 +337,26 @@ export function EditableTable<T extends Record<string, any>>({
   /**
    * Teclado de la edición: Intro guarda, Escape cancela y Tab pasa a la
    * siguiente celda editable (el orden natural del DOM ya lo resuelve).
+   *
+   * Solo cuentan las teclas que nadie ha atendido antes. Las de una lista o un calendario abiertos llegan aquí igual
+   * (React hace subir los eventos de un portal por el árbol de componentes), y abrir un desplegable con Intro, elegir
+   * una opción o cerrarlo con Escape no es guardar ni cancelar la fila.
    */
-  const handleKeyDown = (event: React.KeyboardEvent) => {
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (mode !== 'row' || editingId === null) return;
-    if (event.key === 'Enter' && !(event.target as HTMLElement).matches('textarea')) {
+    if (event.key !== 'Enter' && event.key !== 'Escape') return;
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    const target = event.target as HTMLElement;
+    // Fuera de la tabla en el DOM: viene de un portal (lista, calendario, hoja en móvil).
+    if (!event.currentTarget.contains(target)) return;
+    // Un control con su desplegable abierto: la tecla es para él.
+    if (target.closest('[aria-expanded="true"]')) return;
+    if (event.key === 'Enter') {
+      // Intro en un botón lo pulsa (Guardar, Cancelar, abrir un calendario) y en un campo de varias líneas salta de línea.
+      if (target.closest('textarea, button, a[href], [role="button"], [role="combobox"], [aria-haspopup]')) return;
       event.preventDefault();
-      commitEdit();
-    } else if (event.key === 'Escape') {
+      void commitEdit();
+    } else {
       event.preventDefault();
       cancelEdit();
     }

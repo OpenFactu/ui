@@ -10,7 +10,7 @@ import { resolveMobilePresentation, type MobilePresentation } from './internal/m
 import { ControlField, describedBy } from './internal/ControlField';
 import { capitalizar } from '../internal/fechas';
 import {
-  rangePresets, addDays, inRange, isoOf, monthGrid, normalizeRange, parseIso, shiftMonth,
+  rangePresets, addDays, clampIso, inRange, isoOf, lastDayOf, monthGrid, normalizeRange, parseIso, reachableDay, shiftMonth,
   type DateRange, type RangePreset,
 } from './internal/calendar';
 import { useI18n } from '../i18n/I18nProvider';
@@ -61,7 +61,8 @@ export const DateRangePicker: React.FC<DateRangePickerProps> = ({
   const presentation = resolveMobilePresentation(mobile, mobilePresentation, 'sheet');
   const [open, setOpen] = React.useState(false);
   const today = isoOf(new Date());
-  const anchorStart = value.start ?? today;
+  // Hoy puede quedar fuera de `min`–`max`: se abre en el día permitido más cercano.
+  const anchorStart = clampIso(value.start ?? today, min, max);
   const [view, setView] = React.useState(() => { const p = parseIso(anchorStart)!; return { y: p.y, m: p.m }; });
   const [pending, setPending] = React.useState<string | null>(null);
   const [hover, setHover] = React.useState<string | null>(null);
@@ -76,9 +77,10 @@ export const DateRangePicker: React.FC<DateRangePickerProps> = ({
 
   const openPicker = () => {
     if (disabled) return;
-    const p = parseIso(value.start ?? today)!;
+    const start = clampIso(value.start ?? today, min, max);
+    const p = parseIso(start)!;
     setView({ y: p.y, m: p.m });
-    setFocused(value.start ?? today);
+    setFocused(start);
     setOpen(true);
   };
 
@@ -106,21 +108,28 @@ export const DateRangePicker: React.FC<DateRangePickerProps> = ({
     requestAnimationFrame(() => grid.current?.querySelector<HTMLElement>(`[data-iso="${focused}"]`)?.focus());
   }, [focused, open]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const monthsToShow = Array.from({ length: shown }, (_, i) => shiftMonth(view.y, view.m, i));
+  const lastShown = monthsToShow[monthsToShow.length - 1];
+  /** El único día con `tabIndex=0`: el enfocado, dentro de los meses a la vista y de `min`–`max`. */
+  const tabDay = reachableDay(focused, isoOf(new Date(view.y, view.m - 1, 1, 12)), lastDayOf(lastShown.y, lastShown.m), min, max);
+
   const onGridKey = (event: React.KeyboardEvent) => {
     const moves: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
-    if (event.key in moves) { event.preventDefault(); const next = addDays(focused, moves[logicalKey(event)]); setFocused(next); if (pending) setHover(next); return; }
+    // Se parte del día que tiene el foco de verdad, y nunca se sale de `min`–`max`: un día desactivado no puede
+    // recibir el foco y el teclado se quedaba sin sitio.
+    const from = tabDay ?? focused;
+    if (event.key in moves) { event.preventDefault(); const next = clampIso(addDays(from, moves[logicalKey(event)]), min, max); setFocused(next); if (pending) setHover(next); return; }
     if (event.key === 'PageUp' || event.key === 'PageDown') {
       event.preventDefault();
-      const p = parseIso(focused)!; const t = shiftMonth(p.y, p.m, event.key === 'PageUp' ? -1 : 1);
+      const p = parseIso(from)!; const t = shiftMonth(p.y, p.m, event.key === 'PageUp' ? -1 : 1);
       const day = Math.min(p.d, new Date(t.y, t.m, 0).getDate());
-      setFocused(`${t.y}-${String(t.m).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
+      setFocused(clampIso(`${t.y}-${String(t.m).padStart(2, '0')}-${String(day).padStart(2, '0')}`, min, max));
       return;
     }
-    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); pick(focused); }
+    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); pick(from); }
   };
 
   const text = value.start && value.end ? (value.start === value.end ? short(value.start) : `${short(value.start)} – ${short(value.end)}`) : '';
-  const monthsToShow = Array.from({ length: shown }, (_, i) => shiftMonth(view.y, view.m, i));
   const swipe = useCalendarSwipe({
     onStep: (forward) => setView(shiftMonth(view.y, view.m, forward ? 1 : -1)),
     disabled: !open,
@@ -170,7 +179,7 @@ export const DateRangePicker: React.FC<DateRangePickerProps> = ({
                           <button
                             type="button"
                             data-iso={cell.iso}
-                            tabIndex={cell.iso === focused ? 0 : -1}
+                            tabIndex={cell.iso === tabDay ? 0 : -1}
                             disabled={!allowed(cell.iso)}
                             className="k-range-day"
                             data-in-range={within || undefined}
@@ -179,6 +188,7 @@ export const DateRangePicker: React.FC<DateRangePickerProps> = ({
                             data-today={cell.iso === today || undefined}
                             aria-label={format(texts.dates.longDate, { day: cell.d, month: texts.dates.months[cell.m - 1], year: cell.y })}
                             onClick={() => pick(cell.iso)}
+                            onFocus={() => { if (cell.iso !== focused) setFocused(cell.iso); }}
                             onMouseEnter={() => pending && setHover(cell.iso)}
                           >
                             {cell.d}
@@ -229,7 +239,7 @@ export const DateRangePicker: React.FC<DateRangePickerProps> = ({
           </button>
         )}
       </div>
-      {(open || mounted) && adaptivePortal(panel, document.body, { open, onClose: close, title: typeof label === 'string' ? label : 'Elegir fechas', presentation, anchorRef })}
+      {(open || mounted) && adaptivePortal(panel, document.body, { open, onClose: close, title: typeof label === 'string' ? label : drp.placeholder, presentation, anchorRef })}
     </ControlField>
   );
 };

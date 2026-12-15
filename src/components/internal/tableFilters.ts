@@ -39,10 +39,13 @@ export function isEmptyFilter(value: TableFilterValue | undefined): boolean {
   return !d.start && !d.end;
 }
 
+/** Día ISO local de una fecha (`toISOString` daría el día en UTC: de noche, en América, ya es mañana). */
+const localIsoDay = (value: Date) => `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+
 /** Texto comparable de un valor de celda (los nodos de React no se pueden buscar). */
 export function searchableText(value: unknown): string {
   if (value == null || typeof value === 'boolean') return '';
-  if (value instanceof Date) return value.toISOString().slice(0, 10);
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? '' : localIsoDay(value);
   if (typeof value === 'string' || typeof value === 'number') return String(value);
   return '';
 }
@@ -54,7 +57,7 @@ const asNumber = (value: unknown): number | null => {
 };
 
 const asIsoDay = (value: unknown): string | null => {
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : localIsoDay(value);
   if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value)) return value.slice(0, 10);
   return null;
 };

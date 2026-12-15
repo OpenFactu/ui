@@ -50,7 +50,7 @@ export interface ComponentDefaultsMap {
   NavMenu?: Partial<Pick<NavMenuProps, 'renderItem' | 'itemClassName' | 'size'>>;
   Calendar?: Partial<Pick<CalendarProps, 'renderEvent' | 'eventClassName' | 'eventStyle'>>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  Table?: Partial<Pick<TableProps<any>, 'cellClassName' | 'headerClassName' | 'renderHeader' | 'renderEmpty' | 'density' | 'variant' | 'headerVariant'>>;
+  Table?: Partial<Pick<TableProps<any>, 'cellClassName' | 'headerClassName' | 'renderHeader' | 'renderEmpty' | 'density' | 'variant' | 'headerVariant' | 'columnMenu'>>;
 }
 
 const Defaults = React.createContext<ComponentDefaultsMap>({});

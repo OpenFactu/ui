@@ -47,56 +47,80 @@ export const DropdownMenu: React.FC<DropdownMenuProps> = (rawProps) => {
   const mobile = useIsMobile();
   const presentation = resolveMobilePresentation(mobile, mobilePresentation, 'sheet');
   const [isOpen, setIsOpen] = React.useState(false);
+  // Elemento enfocado (el resaltado sigue al foco). Foco real y no `aria-activedescendant`: es un `role="menu"` y el
+  // lector de pantalla anuncia cada opción al recorrerla.
   const [activeIndex, setActiveIndex] = React.useState(-1);
   const menuId = React.useId();
+  // Abierto con el teclado: al estar visible, el foco entra en la primera (o la última) opción.
+  const pendingFocus = React.useRef<'first' | 'last' | null>(null);
+  // Las refs de `usePopover`, que se leen al cerrar (el cierre se le pasa a él mismo, así que va antes).
+  const refs = React.useRef<{ anchor?: React.RefObject<HTMLSpanElement | null>; menu?: React.RefObject<HTMLDivElement | null> }>({});
+
+  // Al cerrar con el foco dentro del menú, vuelve al disparador **antes** de que la opción elegida actúe: si abre un
+  // diálogo, este guardará el disparador como sitio al que volver, y no una opción que está a punto de desaparecer.
+  const close = React.useCallback(() => {
+    setIsOpen(false);
+    pendingFocus.current = null;
+    const { anchor, menu } = refs.current;
+    if (typeof document !== 'undefined' && menu?.current?.contains(document.activeElement)) anchor?.current?.focus({ preventScroll: true });
+  }, []);
 
   const { anchorRef, popoverRef, style, ready, mounted, popoverProps } = usePopover<HTMLSpanElement>({
     open: isOpen && !mobile,
-    onClose: () => setIsOpen(false),
+    onClose: close,
     align,
     minWidth: 180,
     scrollStrategy: 'close',
   });
+  refs.current = { anchor: anchorRef, menu: popoverRef };
 
-  const enabledIndexes = items
-    .map((item, i) => (item.disabled ? -1 : i))
-    .filter((i) => i !== -1);
+  const focusItem = React.useCallback((which: 'first' | 'last') => {
+    const options = Array.from(popoverRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not(:disabled)') ?? []);
+    (which === 'first' ? options[0] : options[options.length - 1])?.focus();
+  }, [popoverRef]);
 
-  const move = (delta: 1 | -1) => {
-    if (enabledIndexes.length === 0) return;
-    const pos = enabledIndexes.indexOf(activeIndex);
-    const next =
-      pos === -1
-        ? delta === 1
-          ? enabledIndexes[0]
-          : enabledIndexes[enabledIndexes.length - 1]
-        : enabledIndexes[(pos + delta + enabledIndexes.length) % enabledIndexes.length];
-    setActiveIndex(next);
+  React.useEffect(() => {
+    if (!isOpen || mobile || !ready || !pendingFocus.current) return;
+    const which = pendingFocus.current;
+    pendingFocus.current = null;
+    focusItem(which);
+  }, [isOpen, mobile, ready, focusItem]);
+
+  const openWith = (which: 'first' | 'last' | null) => {
+    pendingFocus.current = mobile ? null : which;
+    setActiveIndex(-1);
+    setIsOpen(true);
   };
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
     if (disabled) return;
-    if (!isOpen && (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown')) {
-      event.preventDefault();
-      setIsOpen(true);
-      setActiveIndex(-1);
+    if (!isOpen) {
+      if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        openWith(event.key === 'ArrowUp' ? 'last' : 'first');
+      }
       return;
     }
-    if (!isOpen) return;
-    if (event.key === 'ArrowDown') {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      // Abierto con el ratón, el foco se quedó en el disparador: las flechas lo llevan al menú.
       event.preventDefault();
-      move(1);
-    } else if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      move(-1);
+      if (!mobile) focusItem(event.key === 'ArrowUp' ? 'last' : 'first');
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      const item = items[activeIndex];
-      if (item && !item.disabled) {
-        setIsOpen(false);
-        item.onClick?.();
-      }
+      close();
     }
+  };
+
+  // Dentro del menú: flechas, Inicio y Fin mueven el foco entre opciones (Intro y Espacio son los del botón); Tab
+  // lo cierra y sigue desde el disparador, como en un menú nativo.
+  const handleMenuKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.key === 'Tab' && !mobile) { close(); return; }
+    mobileMenuKeyboard(event);
+  };
+  const handleMenuFocus = (event: React.FocusEvent<HTMLElement>) => {
+    const option = (event.target as HTMLElement).closest('[role="menuitem"]');
+    const options = Array.from(event.currentTarget.querySelectorAll('[role="menuitem"]'));
+    setActiveIndex(option ? options.indexOf(option) : -1);
   };
 
   const menu =
@@ -108,7 +132,8 @@ export const DropdownMenu: React.FC<DropdownMenuProps> = (rawProps) => {
         role="menu"
         aria-label={menuTitle}
         {...(mobile ? undefined : popoverProps)}
-        onKeyDown={mobile ? mobileMenuKeyboard : undefined}
+        onKeyDown={handleMenuKeyDown}
+        onFocus={handleMenuFocus}
         className={cn(
           'z-[var(--k-z-popover,999999)] min-w-[180px] rounded-[var(--k-radius-sm,4px)] border border-[var(--border-default,#e2e8f0)] bg-[var(--bg-card,#ffffff)] p-1 shadow-lg k-appear k-stagger',
           !ready && !mobile && 'invisible',
@@ -123,7 +148,7 @@ export const DropdownMenu: React.FC<DropdownMenuProps> = (rawProps) => {
               item={item}
               active={i === activeIndex}
               index={i}
-              onSelect={() => setIsOpen(false)}
+              onSelect={close}
               renderItem={renderItem}
               itemClassName={itemClassName}
             />
@@ -131,7 +156,7 @@ export const DropdownMenu: React.FC<DropdownMenuProps> = (rawProps) => {
         ))}
       </div>,
       document.body,
-      { open: isOpen, onClose: () => setIsOpen(false), title: menuTitle ?? common.actions, presentation, anchorRef },
+      { open: isOpen, onClose: close, title: menuTitle ?? common.actions, presentation, anchorRef },
     );
 
   return (
@@ -145,10 +170,9 @@ export const DropdownMenu: React.FC<DropdownMenuProps> = (rawProps) => {
         aria-expanded={isOpen}
         aria-controls={isOpen ? menuId : undefined}
         onClick={() => {
-          if (!disabled) {
-            setIsOpen(!isOpen);
-            setActiveIndex(-1);
-          }
+          if (disabled) return;
+          if (isOpen) close();
+          else openWith(null);
         }}
         onKeyDown={handleKeyDown}
         className={cn('inline-flex', disabled && 'opacity-50 pointer-events-none', className)}

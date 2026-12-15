@@ -104,6 +104,41 @@ function splitMatch(text: string, term: string): [string, string, string] | null
   return [text.slice(0, range[0]), text.slice(range[0], range[1]), text.slice(range[1])];
 }
 
+/**
+ * Opciones que encajan con lo tecleado (sin acentos ni mayúsculas), primero las que empiezan por ello. Puro: la lista
+ * y el teclado parten de aquí.
+ */
+export function filterSearchableOptions(options: readonly SearchableSelectOption[], term: string): SearchableSelectOption[] {
+  const s = fold(term);
+  const has = (text?: string) => !!text && fold(text).includes(s);
+  const starts = (text?: string) => !!text && fold(text).startsWith(s);
+  return options
+    .filter((opt) => has(opt.label) || has(opt.secondaryLabel))
+    .sort((a, b) => {
+      const aStarts = starts(a.label) || starts(a.secondaryLabel);
+      const bStarts = starts(b.label) || starts(b.secondaryLabel);
+      if (aStarts && !bStarts) return -1;
+      if (!aStarts && bStarts) return 1;
+      return 0;
+    });
+}
+
+/**
+ * Opciones en el orden en que se ven: agrupadas por `group` en el orden de aparición de cada grupo, sin cambiar el
+ * orden dentro de él. Las flechas, Inicio, Fin e Intro recorren esta misma lista; si siguieran la lista sin agrupar,
+ * Intro elegiría otra opción que la resaltada.
+ */
+export function orderSearchableOptions(options: readonly SearchableSelectOption[], grouped: boolean): SearchableSelectOption[] {
+  if (!grouped) return [...options];
+  const groups = new Map<string, SearchableSelectOption[]>();
+  for (const opt of options) {
+    const key = opt.group ?? '';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(opt);
+  }
+  return [...groups.values()].flat();
+}
+
 export function SearchableSelect(rawProps: SearchableSelectProps) {
   const props = useComponentDefaults('SearchableSelect', rawProps);
   const { messages: m, format } = useI18n();
@@ -185,33 +220,25 @@ export function SearchableSelect(rawProps: SearchableSelectProps) {
   }, [isOpen]);
 
   // Con onSearchChange el filtrado/ordenación es responsabilidad del servidor.
-  const filteredOptions = useMemo(() => {
-    if (onSearchChange) return options;
-    // Sin acentos ni mayúsculas: «facturacion» encuentra «Facturación».
-    const s = fold(searchTerm);
-    const has = (text?: string) => !!text && fold(text).includes(s);
-    const starts = (text?: string) => !!text && fold(text).startsWith(s);
-    return options
-      .filter((opt) => has(opt.label) || has(opt.secondaryLabel))
-      .sort((a, b) => {
-        const aStarts = starts(a.label) || starts(a.secondaryLabel);
-        const bStarts = starts(b.label) || starts(b.secondaryLabel);
-        if (aStarts && !bStarts) return -1;
-        if (!aStarts && bStarts) return 1;
-        return 0;
-      });
-  }, [options, searchTerm, onSearchChange]);
+  // Sin acentos ni mayúsculas: «facturacion» encuentra «Facturación».
+  const filteredOptions = useMemo(
+    () => (onSearchChange ? options : filterSearchableOptions(options, searchTerm)),
+    [options, searchTerm, onSearchChange],
+  );
+  // Se agrupa DESPUÉS de filtrar. Lo que se pinta y lo que recorre el teclado es esta lista, en este orden.
+  const useGroups = grouped ?? options.some((o) => o.group);
+  const orderedOptions = useMemo(() => orderSearchableOptions(filteredOptions, useGroups), [filteredOptions, useGroups]);
 
   // Al cambiar la lista visible, resaltar la primera opción habilitada; si no
   // hay ninguna pero se puede crear, el resaltado va a la fila de crear, para
   // que Intro sirva sin tener que bajar con la flecha.
   useEffect(() => {
     if (!isOpen) return;
-    const first = filteredOptions.findIndex((opt) => !opt.disabled);
+    const first = orderedOptions.findIndex((opt) => !opt.disabled);
     if (first !== -1) setHighlightedIndex(first);
-    else if (creatable && searchTerm.trim()) setHighlightedIndex(filteredOptions.length);
+    else if (creatable && searchTerm.trim()) setHighlightedIndex(orderedOptions.length);
     else setHighlightedIndex(-1);
-  }, [isOpen, filteredOptions, creatable, searchTerm]);
+  }, [isOpen, orderedOptions, creatable, searchTerm]);
 
   // Mantener visible la opción resaltada al navegar con teclado.
   useEffect(() => {
@@ -240,7 +267,7 @@ export function SearchableSelect(rawProps: SearchableSelectProps) {
   };
 
   const moveHighlight = (delta: 1 | -1) => {
-    const enabled = filteredOptions
+    const enabled = orderedOptions
       .map((opt, i) => (opt.disabled ? -1 : i))
       .filter((i) => i !== -1);
     if (createIndex !== -1) enabled.push(createIndex);
@@ -267,12 +294,12 @@ export function SearchableSelect(rawProps: SearchableSelectProps) {
         break;
       case 'Home':
         event.preventDefault();
-        setHighlightedIndex(filteredOptions.findIndex((o) => !o.disabled));
+        setHighlightedIndex(orderedOptions.findIndex((o) => !o.disabled));
         break;
       case 'End': {
         event.preventDefault();
-        for (let i = filteredOptions.length - 1; i >= 0; i--) {
-          if (!filteredOptions[i].disabled) {
+        for (let i = orderedOptions.length - 1; i >= 0; i--) {
+          if (!orderedOptions[i].disabled) {
             setHighlightedIndex(i);
             break;
           }
@@ -285,11 +312,13 @@ export function SearchableSelect(rawProps: SearchableSelectProps) {
           handleCreate();
           break;
         }
-        const opt = filteredOptions[highlightedIndex];
+        const opt = orderedOptions[highlightedIndex];
         if (opt) selectOption(opt);
         break;
       }
       case 'Escape':
+        // Marcado como atendido: quien esté por encima (la fila de una tabla editable) no debe cancelar por esto.
+        event.preventDefault();
         setIsOpen(false);
         break;
     }
@@ -303,10 +332,8 @@ export function SearchableSelect(rawProps: SearchableSelectProps) {
     }
   };
 
-  // Se agrupa DESPUÉS de filtrar, conservando el orden de cada grupo, y se
-  // aplana en filas para que el índice del teclado siga siendo lineal.
-  const useGroups = grouped ?? options.some((o) => o.group);
-
+  // Las filas se sacan de `orderedOptions`: el índice de cada opción es su posición en esa lista, la misma que usa el
+  // teclado. Un encabezado se pinta cada vez que cambia el grupo.
   type Row =
     | { kind: 'header'; label: string }
     | { kind: 'option'; option: SearchableSelectOption; optionIndex: number }
@@ -314,23 +341,15 @@ export function SearchableSelect(rawProps: SearchableSelectProps) {
 
   const rows = useMemo<Row[]>(() => {
     const out: Row[] = [];
-    let optionIndex = 0;
-    if (useGroups) {
-      const groups = new Map<string, SearchableSelectOption[]>();
-      for (const opt of filteredOptions) {
-        const key = opt.group ?? '';
-        if (!groups.has(key)) groups.set(key, []);
-        groups.get(key)!.push(opt);
-      }
-      for (const [label, opts] of groups) {
+    let group: string | undefined;
+    orderedOptions.forEach((option, optionIndex) => {
+      const label = option.group ?? '';
+      if (useGroups && label !== group) {
+        group = label;
         if (label) out.push({ kind: 'header', label });
-        for (const option of opts) out.push({ kind: 'option', option, optionIndex: optionIndex++ });
       }
-    } else {
-      for (const option of filteredOptions) {
-        out.push({ kind: 'option', option, optionIndex: optionIndex++ });
-      }
-    }
+      out.push({ kind: 'option', option, optionIndex });
+    });
     const exact = filteredOptions.some(
       (o) => o.label.toLowerCase() === searchTerm.trim().toLowerCase(),
     );
@@ -338,7 +357,7 @@ export function SearchableSelect(rawProps: SearchableSelectProps) {
       out.push({ kind: 'create', term: searchTerm.trim() });
     }
     return out;
-  }, [filteredOptions, useGroups, creatable, searchTerm]);
+  }, [orderedOptions, filteredOptions, useGroups, creatable, searchTerm]);
 
   /** Índice de la fila «crear», o -1: se navega como una opción más. */
   const createIndex = creatable && rows.some((r) => r.kind === 'create') ? filteredOptions.length : -1;
@@ -371,7 +390,7 @@ export function SearchableSelect(rawProps: SearchableSelectProps) {
 
   const hasValue = selectedValues.length > 0;
   const activeDescendant =
-    highlightedIndex >= 0 && filteredOptions[highlightedIndex]
+    highlightedIndex >= 0 && orderedOptions[highlightedIndex]
       ? `${listboxId}-opt-${highlightedIndex}`
       : undefined;
 

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { motionDisabled, readMotionSpeed, readSpringConfig } from './dom';
 import type { MotionRole } from './presets';
-import { springAt, type SpringConfig } from './spring';
+import { MAX_SETTLE, settleableSpring, springAt, type SpringConfig } from './spring';
 
 export interface UseSpringOptions {
   /** Elemento al que se aplica el valor (también de donde se lee el tema). */
@@ -58,7 +58,8 @@ export function useSpring({ ref, apply, role = 'gesture', config, initial = 0, o
       const { value: offset, velocity } = springAt(elapsed, physics, s.from - s.target, s.startV);
       s.value = s.target + offset; s.velocity = velocity / Math.max(s.speed, 1e-3);
       const { restDelta: delta, restSpeed: speedLimit } = latest.current;
-      if (Math.abs(offset) < delta && Math.abs(s.velocity) < speedLimit) {
+      // También se para a los MAX_SETTLE segundos de física, como la curva CSS: un muelle sin freno no gira para siempre.
+      if ((Math.abs(offset) < delta && Math.abs(s.velocity) < speedLimit) || elapsed >= MAX_SETTLE) {
         s.value = s.target; s.velocity = 0; halt(); write(); latest.current.onRest?.(s.value);
         return;
       }
@@ -74,7 +75,7 @@ export function useSpring({ ref, apply, role = 'gesture', config, initial = 0, o
           return;
         }
         halt();
-        s.physics = latest.current.config ? { mass: 1, ...latest.current.config } : readSpringConfig(latest.current.role, el);
+        s.physics = settleableSpring(latest.current.config ?? readSpringConfig(latest.current.role, el));
         s.speed = readMotionSpeed(el);
         s.from = s.value; s.target = target; s.startV = s.velocity * s.speed; s.startedAt = performance.now(); s.animating = true;
         s.raf = requestAnimationFrame(frame);

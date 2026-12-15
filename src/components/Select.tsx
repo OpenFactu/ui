@@ -171,6 +171,8 @@ export const Select: React.FC<SelectProps> = (rawProps) => {
         break;
       }
       case 'Escape':
+        // Atendido aquí: quien esté por encima (la fila de una tabla editable) no debe cancelar por esto.
+        event.preventDefault();
         setIsOpen(false);
         break;
     }

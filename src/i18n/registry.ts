@@ -28,19 +28,62 @@ const baseOf = (locale: string) => norm(locale).split('-')[0];
 
 const isLeaf = (value: unknown): value is MessageValue => typeof value === 'string' || Array.isArray(value) || isPlural(value);
 
-/** Funde `over` sobre `base` hoja a hoja; no toca ninguno de los dos. */
+/** Forma de un valor del catálogo. `invalid` es lo que ningún componente sabría pintar (`null`, números, listas con huecos…). */
+type Shape = 'text' | 'plural' | 'list' | 'group' | 'invalid';
+function shapeOf(value: unknown): Shape {
+  if (typeof value === 'string') return 'text';
+  if (Array.isArray(value)) return value.every((item) => typeof item === 'string') ? 'list' : 'invalid';
+  if (isPlural(value)) return Object.values(value).every((form) => typeof form === 'string') ? 'plural' : 'invalid';
+  if (value && typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) return 'group';
+  }
+  return 'invalid';
+}
+
+/**
+ * ¿Se puede poner `value` donde hoy está `current`? Tiene que ser de la misma forma (texto por texto, plural por plural
+ * —con `other`— o un texto en su lugar, lista por lista de la misma longitud): un `null`, un plural sin `other` o un objeto donde había un texto
+ * romperían el componente que lo pinta. Sin `current` (una clave que el catálogo no conoce) vale cualquier hoja bien
+ * formada.
+ */
+function fits(current: unknown, value: unknown): boolean {
+  const want = current === undefined ? undefined : shapeOf(current);
+  const got = shapeOf(value);
+  if (got === 'invalid' || got === 'group') return false;
+  if (want === undefined) return true;
+  // Un idioma sin plurales (japonés, chino) escribe un solo texto donde el español tiene `{ one, other }`.
+  if (want === 'plural' && got === 'text') return true;
+  if (want !== got) return false;
+  return got !== 'list' || (value as unknown[]).length === (current as unknown[]).length;
+}
+
+/**
+ * Funde `over` sobre `base` hoja a hoja; no toca ninguno de los dos. Lo que no tiene la forma del valor que sustituye
+ * se descarta (avisa `validateTranslations`), así el texto sale del idioma de respaldo en vez de romper la interfaz.
+ */
 export function mergeMessages<T>(base: T, over: DeepPartial<T> | undefined): T {
-  if (!over) return base;
+  if (!over || shapeOf(over) !== 'group') return base;
   const out: Record<string, unknown> = { ...(base as Record<string, unknown>) };
   for (const [key, value] of Object.entries(over as Record<string, unknown>)) {
     if (value === undefined) continue;
     const current = out[key];
-    out[key] = isLeaf(value) || !current || isLeaf(current) ? value : mergeMessages(current, value as never);
+    if (shapeOf(value) === 'group' && (current === undefined || shapeOf(current) === 'group')) {
+      out[key] = mergeMessages((current ?? {}) as never, value as never);
+    } else if (fits(current, value)) {
+      out[key] = value;
+    }
   }
   return out as T;
 }
 
-/** Avisos sobre un catálogo: claves que no existen, `{variables}` distintas de las del español, plurales sin `other`. */
+const describe = (ref: unknown): string =>
+  Array.isArray(ref) ? `una lista de ${ref.length} textos` : isPlural(ref) ? 'un plural con «other»' : 'un texto';
+
+/**
+ * Avisos sobre un catálogo: claves que no existen, `{variables}` distintas de las del español, plurales sin `other` y
+ * valores con otra forma que el original (que `mergeMessages` descarta).
+ */
 export function validateTranslations(messages: DeepPartial<Messages>, label = 'catálogo'): string[] {
   const issues: string[] = [];
   const walk = (over: unknown, base: unknown, path: string) => {
@@ -50,11 +93,12 @@ export function validateTranslations(messages: DeepPartial<Messages>, label = 'c
       const ref = (base as Record<string, unknown> | undefined)?.[key];
       if (ref === undefined) { issues.push(`«${at}» no existe en el catálogo`); continue; }
       if (isLeaf(ref)) {
-        if (typeof value === 'object' && value !== null && !Array.isArray(value) && !isPlural(value)) { issues.push(`«${at}»: un plural necesita la forma «other»`); continue; }
-        if (!isLeaf(value)) { issues.push(`«${at}» debería ser un texto`); continue; }
-        if (Array.isArray(ref) !== Array.isArray(value)) { issues.push(`«${at}» debería ser ${Array.isArray(ref) ? 'una lista' : 'un texto'}`); continue; }
-        const want = messageVariables(ref).join(','); const got = messageVariables(value).join(',');
+        if (isPlural(ref) && shapeOf(value) === 'group') { issues.push(`«${at}»: un plural necesita la forma «other»; se usará el original`); continue; }
+        if (!fits(ref, value)) { issues.push(`«${at}» debería ser ${describe(ref)}; se usará el original`); continue; }
+        const want = messageVariables(ref).join(','); const got = messageVariables(value as MessageValue).join(',');
         if (want !== got) issues.push(`«${at}» usa {${got}} y el original {${want}}`);
+      } else if (shapeOf(value) !== 'group') {
+        issues.push(`«${at}» debería ser un grupo de textos; se usará el original`);
       } else {
         walk(value, ref, at);
       }

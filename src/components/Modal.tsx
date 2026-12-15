@@ -7,6 +7,7 @@ import type { MobilePresentation } from './internal/mobilePresentation';
 import { createPortal } from 'react-dom';
 import { UiIcon } from '../icons';
 import { useEscapeStack } from '../internal/escapeStack';
+import { useBackdropDismiss } from '../internal/backdrop';
 import { cn } from '../utils';
 import { Button, type ButtonProps } from './Button';
 import { useScrollLock } from '../hooks/useScrollLock';
@@ -381,10 +382,14 @@ const ModalRoot: React.FC<ModalProps> = ({
   const canDismiss = dismissible && !isBusy;
   useEscapeStack(titleId, mounted && closeOnEscape && canDismiss && !asSheet, onClose);
 
+  // Solo cierra si el puntero bajó y subió en el fondo: arrastrar una selección desde el panel hasta fuera no cuenta.
+  const backdrop = useBackdropDismiss(onClose, closeOnOverlayClick && canDismiss);
+
   const setPanelRef = useMergedRefs<HTMLDivElement>(panelRef, presenceRef as React.Ref<HTMLElement> as React.Ref<HTMLDivElement>);
 
   // La hoja gestiona su propia entrada y salida: no depende de la presencia de este diálogo.
-  if (!mounted && !asSheet) return <span hidden ref={origin} />;
+  // Sin `document` (render en servidor) no hay a dónde portalear: el diálogo aparece al hidratar.
+  if ((!mounted && !asSheet) || typeof document === 'undefined') return <span hidden ref={origin} />;
 
   const widthClass = SIZE_CLASSES[maxWidth ?? size] ?? SIZE_CLASSES.md;
   const resolvedZ = zIndex ?? `calc(var(--k-z-modal, 99999) + ${depth * 10})`;
@@ -579,7 +584,7 @@ const ModalRoot: React.FC<ModalProps> = ({
         data-k-material={origin.current?.closest('[data-k-material]')?.getAttribute('data-k-material') ?? undefined}
         data-k-focus={origin.current?.closest('[data-k-focus]') ? '' : undefined}
         data-k-selection={origin.current?.closest('[data-k-selection]') ? '' : undefined}
-        onClick={() => closeOnOverlayClick && canDismiss && onClose()}
+        {...backdrop}
         className={cn(
           'k-modal-overlay fixed inset-0 flex items-center justify-center p-4 max-sm:items-end max-sm:p-0 bg-[color-mix(in_srgb,var(--k-ink-900)_45%,transparent)] backdrop-blur-sm k-scrim',
           overlayClassName,

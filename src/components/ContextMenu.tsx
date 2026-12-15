@@ -57,14 +57,19 @@ export const ContextMenu: React.FC<ContextMenuProps> = (rawProps) => {
       if (menuRef.current?.contains(e.target as Node)) return;
       onClose();
     };
+    // El scroll de la página lo cierra; el de su propio submenú largo (que está dentro de `menuRef`), no.
+    const onScroll = (e: Event) => {
+      if (e.target instanceof Node && menuRef.current?.contains(e.target)) return;
+      onClose();
+    };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('touchstart', onDown, { passive: true });
-    window.addEventListener('scroll', onClose, true);
+    window.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', onClose);
     return () => {
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('touchstart', onDown);
-      window.removeEventListener('scroll', onClose, true);
+      window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', onClose);
     };
   }, [onClose]);

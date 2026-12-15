@@ -114,7 +114,9 @@ export const RowActionsCell: React.FC<{ actions: RowAction[] | null; alwaysVisib
 
   const revealClass = alwaysVisible
     ? ''
-    : 'k-reveal opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-within:opacity-100';
+    // Con su menú abierto se sigue viendo: al abrirlo con el teclado el foco pasa al menú (en un portal) y el disparador
+    // ya no tiene ni el foco ni el puntero encima.
+    : "k-reveal opacity-0 group-hover:opacity-100 focus-visible:opacity-100 focus-within:opacity-100 [&[aria-expanded='true']]:opacity-100";
   const btnClass = cn(
     'k-touch-40 p-1 rounded-[var(--k-radius-xs,2px)] text-[var(--fg-subtle,#657486)] hover:text-accent hover:bg-[var(--bg-hover)] transition-all disabled:opacity-40 disabled:pointer-events-none',
     // En las tarjetas (pantalla táctil) el área de toque llega a 40 px.

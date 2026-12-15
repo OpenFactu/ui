@@ -13,6 +13,9 @@ const base = process.env.LADLE_URL || 'http://localhost:61000';
     await goto('ai-workspace--completo');
     await page.locator('.ai-workspace').waitFor();
     const frame = page.frameLocator('iframe.ai-html-preview');
+    // Los scripts de la vista previa empiezan apagados (un script puede navegar el marco y llevarse lo que ve).
+    assert.equal(await page.locator('iframe.ai-html-preview').getAttribute('sandbox'), '');
+    await page.getByRole('button', { name: 'Ejecutar scripts', exact: true }).click();
     await frame.getByRole('button', { name: 'Añadir una idea' }).click();
     assert.equal(await frame.locator('#count').textContent(), '13');
     const separator = page.getByRole('separator', { name: 'Cambiar ancho de resultados' });
@@ -40,6 +43,8 @@ const base = process.env.LADLE_URL || 'http://localhost:61000';
     const requested = []; page.on('request', request => { if (request.url().includes('example.invalid')) requested.push(request.url()); });
     await page.locator('.ai-artifact-body textarea').fill(`<p id="isolation">pending</p><img src="https://example.invalid/pixel"><script>try{parent.document.body.dataset.escaped='yes'}catch{document.getElementById('isolation').textContent='isolated'}fetch('https://example.invalid/api').catch(()=>document.body.dataset.blocked='yes')</script>`);
     await page.locator('.ai-artifact-toolbar').getByRole('button', { name: 'Vista previa' }).click();
+    // El permiso vale para el contenido que se vio: tras editarlo se vuelve a pedir.
+    await page.getByRole('button', { name: 'Ejecutar scripts', exact: true }).click();
     await frame.locator('#isolation').waitFor();
     assert.equal(await frame.locator('#isolation').textContent(), 'isolated');
     assert.equal(await page.locator('body').getAttribute('data-escaped'), null);
@@ -47,7 +52,17 @@ const base = process.env.LADLE_URL || 'http://localhost:61000';
     assert.equal(await page.locator('iframe.ai-html-preview').getAttribute('sandbox'), 'allow-scripts');
     // CSP-blocked requests can be reported by Playwright as failed, so inspect completion, not request notifications.
     assert.equal(await frame.locator('img').evaluate(image => image.naturalWidth), 0);
-    console.log('OK versions, draft preservation, result editing/download, resizing and isolated HTML');
+    // Un script que navega su propio marco (la vía de fuga que la CSP no cierra) hace que se restablezca, sin scripts.
+    await page.locator('.ai-artifact-toolbar').getByRole('button', { name: 'Código', exact: true }).click();
+    await page.locator('.ai-artifact-body textarea').fill(`<p id="leak">fuera</p><script>setTimeout(function(){location.href='about:blank#'+encodeURIComponent(document.body.innerText)},50)</script>`);
+    await page.locator('.ai-artifact-toolbar').getByRole('button', { name: 'Vista previa' }).click();
+    await page.getByRole('button', { name: 'Ejecutar scripts', exact: true }).click();
+    await page.getByText('La vista previa intentó abrir otra página', { exact: false }).waitFor();
+    assert.equal(await page.locator('iframe.ai-html-preview').getAttribute('sandbox'), '');
+    await frame.locator('#leak').waitFor();
+    await page.waitForTimeout(300);
+    assert.equal(await frame.locator('#leak').count(), 1, 'the reset preview stays on its own document');
+    console.log('OK versions, draft preservation, result editing/download, resizing, isolated HTML, scripts off by default and navigation reset');
 
     await goto('ai-workspace--vacio');
     await input().fill('@Ven'); await input().press('End');
@@ -98,8 +113,20 @@ const base = process.env.LADLE_URL || 'http://localhost:61000';
     await page.getByRole('combobox', { name: 'Modelo' }).click(); await page.getByRole('option', { name: 'Asistente general', exact: true }).click();
     await page.locator('.ai-composer input[type="file"]').setInputFiles({ name: 'large.txt', mimeType: 'text/plain', buffer: Buffer.alloc(1100000) });
     await page.getByText('Algunos archivos no cumplen los límites permitidos.').waitFor();
+    const imageRequests = [];
+    await page.route('https://example.com/**', route => { imageRequests.push(route.request().url()); return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>' }); });
     await goto('ai-components--markdown');
     assert.equal(await page.locator('.ai-markdown img').count(), 0);
+    // Las imágenes remotas del Markdown no se piden solas: un botón dice a qué dominio y la carga al pulsarlo.
+    const remote = page.getByRole('button', { name: /Cargar imagen de example\.com/ });
+    await remote.waitFor();
+    assert.deepEqual(imageRequests, [], 'remote Markdown images are not fetched without a click');
+    const fetched = page.waitForRequest(/example\.com\/ventas\.png/);
+    await remote.click();
+    await page.locator('.ai-markdown img[alt="Gráfico de ventas"]').waitFor();
+    await fetched;
+    assert.equal(imageRequests.length, 1);
+    await page.unroute('https://example.com/**');
     assert.equal(await page.evaluate(() => window.__aiInjected), undefined);
     assert.equal(await page.locator('.ai-markdown a[href^="javascript:"]').count(), 0);
     assert.ok(await page.locator('.ai-markdown table').count());

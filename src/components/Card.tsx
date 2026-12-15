@@ -90,7 +90,9 @@ export const Card = ({
         </div>
       )}
 
-      <div className={cn(!noPadding && 'p-6', bodyClassName)}>
+      {/* Sin relleno, el marco lo pone la tarjeta: lo que va dentro a ras (una tabla) suelta el suyo. Con
+          `bodyClassName` no se sabe si vuelve a meter relleno, así que entonces no se marca. */}
+      <div data-k-flush={(noPadding && !bodyClassName) || undefined} className={cn(!noPadding && 'p-6', bodyClassName)}>
         {isLoading ? skeletonBody : children}
       </div>
 

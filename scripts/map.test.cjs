@@ -121,3 +121,65 @@ test('localGeocoder is accent-insensitive and capped; combineGeocoders survives 
   const all = combineGeocoders(broken, g);
   assert.equal((await all('madrid', signal)).length, 1);
 });
+
+test('pinchView: dos dedos arrastran el mapa y su separación hace zoom sin que el lugar resbale bajo ellos', () => {
+  const W = 800; const H = 600;
+  const view = { lat: 40.4168, lng: -3.7038, zoom: 12 };
+  // El lugar bajo un punto de la pantalla, con la misma cuenta que usa el mapa.
+  const under = (v, p) => { const c = geo.project(v, v.zoom); return geo.unproject({ x: c.x + p.x - W / 2, y: c.y + p.y - H / 2 }, v.zoom); };
+  const same = (a, b) => { near(a.lat, b.lat, 1e-9); near(a.lng, b.lng, 1e-9); };
+
+  // Arrastre con dos dedos a la misma distancia: el zoom no cambia y el lugar sigue al punto medio.
+  const from = [{ x: 300, y: 300 }, { x: 400, y: 300 }];
+  const moved = [{ x: 360, y: 250 }, { x: 460, y: 250 }];
+  const panned = geo.pinchView(view, from, moved, W, H);
+  near(panned.zoom, 12, 1e-12);
+  same(under(panned, { x: 410, y: 250 }), under(view, { x: 350, y: 300 }));
+
+  // Separar al doble alrededor del mismo punto medio: un nivel más y el lugar del centro de los dedos no se mueve.
+  const spread = geo.pinchView(view, from, [{ x: 250, y: 300 }, { x: 450, y: 300 }], W, H);
+  near(spread.zoom, 13, 1e-12);
+  same(under(spread, { x: 350, y: 300 }), under(view, { x: 350, y: 300 }));
+
+  // Las dos cosas a la vez, y con el zoom en su tope: aun así el lugar acompaña a los dedos.
+  const both = geo.pinchView(view, from, [{ x: 100, y: 500 }, { x: 500, y: 500 }], W, H, 2, 13.5);
+  near(both.zoom, 13.5, 1e-12);
+  same(under(both, { x: 300, y: 500 }), under(view, { x: 350, y: 300 }));
+
+  // Encadenar movimientos pequeños equivale a hacer uno grande.
+  let step = view; let prev = from;
+  for (let i = 1; i <= 10; i++) { const next = [{ x: 300 - 5 * i, y: 300 + 3 * i }, { x: 400 + 5 * i, y: 300 + 3 * i }]; step = geo.pinchView(step, prev, next, W, H); prev = next; }
+  const once = geo.pinchView(view, from, prev, W, H);
+  near(step.zoom, once.zoom, 1e-9); near(step.lat, once.lat, 1e-9); near(step.lng, once.lng, 1e-9);
+});
+
+test('map style registry: each unregister removes only its own record and a replaced built-in comes back', () => {
+  const styles = require('../src/map/styles.ts');
+  const original = styles.getMapStyle('standard');
+  const mine = styles.registerMapStyle({ id: 'standard', label: 'Mío', tileUrl: 'https://a.example.com/{z}/{x}/{y}.png' });
+  assert.equal(styles.getMapStyle('standard').label, 'Mío');
+  assert.equal(styles.getMapStyles().filter((s) => s.id === 'standard').length, 1, 'one entry per id in the list');
+  mine();
+  assert.equal(styles.getMapStyle('standard'), original, 'the built-in is back');
+  const a = styles.registerMapStyle({ id: 'empresa-pila', label: 'A', tileUrl: 'https://a.example.com/{z}/{x}/{y}.png' });
+  const b = styles.registerMapStyle({ id: 'empresa-pila', label: 'B', tileUrl: 'https://b.example.com/{z}/{x}/{y}.png' });
+  a();
+  assert.equal(styles.getMapStyle('empresa-pila').label, 'B', 'A leaving keeps B');
+  a();
+  assert.equal(styles.getMapStyle('empresa-pila').label, 'B', 'calling it twice does nothing');
+  b();
+  assert.ok(!styles.getMapStyles().some((s) => s.id === 'empresa-pila'));
+  styles.registerMapStyle({ id: 'standard', label: 'Otro', tileUrl: 'https://a.example.com/{z}/{x}/{y}.png' });
+  styles.unregisterMapStyle('standard');
+  assert.equal(styles.getMapStyle('standard'), original, 'unregistering by id restores the built-in');
+});
+
+test('nearView reconoce la vista propia devuelta redondeada y distingue un cambio real', () => {
+  const v = { lat: 40.416812345, lng: -3.703812345, zoom: 18.7654321 };
+  const rounded = { lat: +v.lat.toFixed(5), lng: +v.lng.toFixed(5), zoom: +v.zoom.toFixed(3) };
+  assert.equal(geo.nearView(v, rounded), true, 'redondear a 5 decimales (y el zoom a 3) sigue siendo la misma vista');
+  assert.equal(geo.nearView(v, { ...v, lng: v.lng + 0.001 }), false, 'unos metros a zoom alto ya son otra vista');
+  assert.equal(geo.nearView(v, { ...v, zoom: v.zoom + 0.01 }), false);
+  assert.equal(geo.nearView({ lat: 0, lng: 179.99999, zoom: 3 }, { lat: 0, lng: -179.99999, zoom: 3 }), true, 'por el camino corto del antimeridiano');
+  assert.equal(geo.nearView({ lat: 0, lng: 0, zoom: 5 }, { lat: 0, lng: 0.001, zoom: 5 }, { px: 0.5 }), true);
+});

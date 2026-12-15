@@ -135,7 +135,8 @@ export interface TableProps<T> {
   onSelectionChange?: (keys: Set<string | number>) => void;
   /** Key estable: por defecto item.id, o índice original en data como alternativa.
    * El índice recibido corresponde a data antes de ordenar o paginar.
-   * Para datos remotos o que cambian, proporciona siempre una identidad estable. */
+   * Para datos remotos o que cambian, proporciona siempre una identidad estable: con la posición como clave, borrar o
+   * insertar una fila corre la selección y la expansión a la vecina (en desarrollo se avisa por consola). */
   rowKey?: (item: T, index: number) => string | number;
   /** Paginación integrada (cliente o servidor, ver TablePagination). */
   pagination?: TablePagination;
@@ -151,8 +152,24 @@ export interface TableProps<T> {
   onExpandedChange?: (keys: Set<string | number>) => void;
   /** Acciones por fila: botón ⋯ al hover + menú contextual con click derecho. */
   rowActions?: (item: T) => RowAction[];
-  /** Fija la primera columna (y las utilitarias) al hacer scroll horizontal. */
+  /**
+   * Fija la primera columna (y las utilitarias) al hacer scroll horizontal. Es la primera de `pinnedColumns` de
+   * partida: desde el menú de la cabecera se puede soltar.
+   */
   stickyFirstColumn?: boolean;
+  /**
+   * Columnas fijadas al inicio, en orden (controlado). Claves como en `columnVisibility`: `col.id ?? col.header`. Van
+   * delante del resto y se quedan pegadas al borde de inicio al desplazarse en horizontal.
+   */
+  pinnedColumns?: string[];
+  /** Columnas fijadas de partida (sin controlar). Por defecto, la primera con `stickyFirstColumn` y las de `pin: 'left'`. */
+  defaultPinnedColumns?: string[];
+  onPinnedColumnsChange?: (keys: string[]) => void;
+  /**
+   * Menú de cada cabecera: clic derecho, mantener pulsado en táctil o Mayús+F10 (o la tecla de menú) con el foco en
+   * ella. Trae «Fijar columna» / «Soltar columna» y, con `showColumnToggle`, «Ocultar columna». Default true.
+   */
+  columnMenu?: boolean;
   /** Visibilidad controlada: key = col.id ?? col.header. */
   columnVisibility?: Record<string, boolean>;
   onColumnVisibilityChange?: (visibility: Record<string, boolean>) => void;

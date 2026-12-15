@@ -1,5 +1,6 @@
 /**
- * Mapa: estilos (incluidos blanco y negro), buscador, controles integrados y propios, medir y pantalla completa.
+ * Mapa: gestos (pellizco que también arrastra, inercia que se corta), estilos (incluidos blanco y negro), buscador,
+ * controles integrados y propios, medir y pantalla completa.
  *
  *   node scripts/probe-map.cjs        (con Ladle en marcha; las teselas se piden a internet, el buscador se simula)
  */
@@ -15,6 +16,99 @@ const story = (name) => `${BASE}/?story=${name}&mode=preview`;
   const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
+
+  console.log('\nGestos e inercia');
+  // Posición en pantalla (relativa al mapa) de la chincheta «Oficina central», que la vista inicial deja en el centro.
+  const office = () => page.locator('button[aria-label="Oficina central"]').evaluate((el) => el.style.translate.split(' ').map(parseFloat));
+  // Medidas del interior del mapa (sin el borde), que es donde se colocan las capas.
+  const center = () => page.locator('.k-map').evaluate((el) => { const b = el.getBoundingClientRect(); return { x: b.left + el.clientLeft + el.clientWidth / 2, y: b.top + el.clientTop + el.clientHeight / 2, w: el.clientWidth, h: el.clientHeight }; });
+  // Un lanzamiento corto hacia la izquierda: deja inercia, pero la chincheta sigue a la vista.
+  const fling = async (c) => {
+    await page.mouse.move(c.x + 200, c.y + 120); await page.mouse.down();
+    for (let i = 1; i <= 4; i++) { await page.waitForTimeout(16); await page.mouse.move(c.x + 200 - 14 * i, c.y + 120); }
+    await page.mouse.up();
+  };
+
+  await page.goto(story('mapa--basico'), { waitUntil: 'load' });
+  await page.waitForTimeout(800);
+  let c = await center();
+  await fling(c);
+  await page.waitForTimeout(60);
+  await page.getByRole('button', { name: 'Madrid', exact: true }).click();
+  await page.waitForTimeout(2500);
+  let [ox, oy] = await office();
+  check('lanzar el mapa y volar a un sitio: la inercia se corta y el vuelo llega a su destino', Math.abs(ox - c.w / 2) < 1 && Math.abs(oy - c.h / 2) < 1, `${ox.toFixed(1)},${oy.toFixed(1)} frente a ${c.w / 2},${c.h / 2}`);
+
+  await page.goto(story('mapa--basico'), { waitUntil: 'load' });
+  await page.waitForTimeout(800);
+  c = await center();
+  await fling(c);
+  await page.waitForTimeout(60);
+  // Medir y pulsar «Acercar» en la misma tarea, para que no se cuele un fotograma de inercia entre las dos cosas.
+  const before = await page.evaluate(() => {
+    const [x, y] = document.querySelector('button[aria-label="Oficina central"]').style.translate.split(' ').map(parseFloat);
+    const button = document.querySelector('button[aria-label="Acercar"]');
+    button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, pointerType: 'mouse', isPrimary: true }));
+    button.click();
+    return [x, y];
+  });
+  await page.waitForTimeout(2500);
+  [ox, oy] = await office();
+  const expected = [c.w / 2 + (before[0] - c.w / 2) * 2, c.h / 2 + (before[1] - c.h / 2) * 2];
+  check('lanzar el mapa y pulsar «Acercar»: acerca sobre donde estaba, sin seguir deslizándose', Math.abs(ox - expected[0]) < 1.5 && Math.abs(oy - expected[1]) < 1.5, `${ox.toFixed(1)},${oy.toFixed(1)} frente a ${expected.map((v) => v.toFixed(1))}`);
+
+  // Dos dedos que se mueven juntos arrastran el mapa: lo que estaba bajo ellos sigue bajo ellos.
+  await page.goto(story('mapa--basico'), { waitUntil: 'load' });
+  await page.waitForTimeout(800);
+  c = await center();
+  const cdp = await page.context().newCDPSession(page);
+  const two = (dx, dy, spread) => [{ x: c.x - spread + dx, y: c.y + 80 + dy }, { x: c.x + spread + dx, y: c.y + 80 + dy }];
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: two(0, 0, 60) });
+  for (let i = 1; i <= 6; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: two(10 * i, -8 * i, 60) });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await page.waitForTimeout(300);
+  [ox, oy] = await office();
+  check('arrastrar con dos dedos mueve el mapa con ellos', Math.abs(ox - (c.w / 2 + 60)) < 2 && Math.abs(oy - (c.h / 2 - 48)) < 2, `${ox.toFixed(1)},${oy.toFixed(1)}`);
+  // Pellizcar al doble mientras se desplazan: un nivel más y el sitio bajo el punto medio acompaña a los dedos.
+  const startOffice = [ox, oy];
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: two(0, 0, 50) });
+  for (let i = 1; i <= 5; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: two(-8 * i, 6 * i, 50 + 10 * i) });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await page.waitForTimeout(300);
+  [ox, oy] = await office();
+  // El punto medio va de (cx, cy+80) a (cx-40, cy+110), y alrededor de él todo se escala ×2.
+  const mid0 = [c.w / 2, c.h / 2 + 80]; const mid1 = [c.w / 2 - 40, c.h / 2 + 110];
+  const want = [mid1[0] + (startOffice[0] - mid0[0]) * 2, mid1[1] + (startOffice[1] - mid0[1]) * 2];
+  check('pellizcar y desplazar a la vez: el sitio no resbala bajo los dedos', Math.abs(ox - want[0]) < 2 && Math.abs(oy - want[1]) < 2, `${ox.toFixed(1)},${oy.toFixed(1)} frente a ${want.map((v) => v.toFixed(1))}`);
+  await cdp.detach();
+
+  // Vista controlada que la app guarda redondeada (5 decimales): es la del mapa devuelta, no una nueva; no corta nada.
+  await page.goto(story('mapa--vista-controlada'), { waitUntil: 'load' });
+  await page.waitForTimeout(800);
+  // Una historia nueva solo aparece tras reiniciar Ladle: se avisa en vez de colgarse esperando el mapa.
+  if (!(await page.locator('.k-map').count())) {
+    check('la historia «Vista controlada» existe (reinicia Ladle si se acaba de añadir)', false);
+  } else {
+    c = await center();
+    await fling(c);
+    await page.waitForTimeout(80);
+    const early = await office();
+    await page.waitForTimeout(700);
+    const late = await office();
+    check('con la vista redondeada por la app, la inercia sigue', early[0] - late[0] > 20, `${early[0].toFixed(1)} → ${late[0].toFixed(1)}`);
+    await page.waitForTimeout(800);
+    await page.getByRole('button', { name: 'Volar a Madrid' }).click();
+    await page.waitForTimeout(2500);
+    [ox, oy] = await office();
+    check('y el vuelo llega a su destino', Math.abs(ox - c.w / 2) < 1 && Math.abs(oy - c.h / 2) < 1, `${ox.toFixed(1)},${oy.toFixed(1)} frente a ${c.w / 2},${c.h / 2}`);
+    // Una vista que la app pone de verdad (otro sitio) sí manda sobre la inercia.
+    await fling(c);
+    await page.waitForTimeout(60);
+    await page.getByRole('button', { name: 'Centrar en Bilbao' }).click();
+    await page.waitForTimeout(1500);
+    const bilbao = await page.locator('button[aria-label="Bilbao"]').evaluate((el) => el.style.translate.split(' ').map(parseFloat));
+    check('una vista nueva de la app corta la inercia y se queda donde la app dice', Math.abs(bilbao[0] - c.w / 2) < 1 && Math.abs(bilbao[1] - c.h / 2) < 1, `${bilbao.map((v) => v.toFixed(1))}`);
+  }
 
   console.log('\nEstilos');
   await page.goto(story('mapa--estilos'), { waitUntil: 'load' });
@@ -90,4 +184,4 @@ const story = (name) => `${BASE}/?story=${name}&mode=preview`;
   check('sin errores de página', errors.length === 0, errors.join(' | '));
   await browser.close();
   finish();
-})().catch((error) => { console.error(error); process.exitCode = 1; });
+})().catch((error) => { console.error(error); process.exit(1); });

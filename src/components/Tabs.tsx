@@ -110,6 +110,10 @@ export const Tabs: React.FC<TabsProps> = (rawProps) => {
     : items;
   const overflowItems = useMenu ? items.filter((item) => !shown.includes(item)) : [];
   const shownKey = shown.map((item) => item.key).join('\u0000');
+  // Parada de tabulación: la activa; si `value` no está entre las pestañas (o está desactivada), la primera que se
+  // pueda usar, para que la fila no quede fuera del recorrido con Tab.
+  const activeItem = items.find((item) => item.key === value);
+  const tabStop = activeItem && !activeItem.disabled ? activeItem.key : shown.find((item) => !item.disabled)?.key;
   const itemsKey = items.map((item) => item.key).join('\u0000');
 
   const fit = () => {
@@ -280,7 +284,7 @@ export const Tabs: React.FC<TabsProps> = (rawProps) => {
               role="tab"
               data-tab-key={item.key}
               aria-selected={isActive}
-              tabIndex={isActive ? 0 : -1}
+              tabIndex={item.key === tabStop ? 0 : -1}
               disabled={item.disabled}
               onClick={() => onChange(item.key)}
               onKeyDown={(e) => handleKeyDown(e, item.key)}

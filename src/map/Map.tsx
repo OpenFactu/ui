@@ -8,7 +8,7 @@ import { springAt } from '../motion/spring';
 import { createVelocityTracker } from '../motion/velocity';
 import { useEscapeStack } from '../internal/escapeStack';
 import { UiIcon } from '../icons';
-import { TILE_SIZE, fitBounds as fitBoundsGeo, formatDistance, pathLength, project, unproject, visibleTiles, wrapLng, wrapTileX, type Bounds, type LatLng, type Point } from './geo';
+import { TILE_SIZE, fitBounds as fitBoundsGeo, formatDistance, nearView, pathLength, pinchView, project, unproject, visibleTiles, wrapLng, wrapTileX, type Bounds, type LatLng, type Point } from './geo';
 import { getMapStyle, useDarkMode, useMapStyles, type MapStyleDefinition } from './styles';
 import type { Geocoder, GeocodeResult } from './geocode';
 import { useI18n, useMessages } from '../i18n/I18nProvider';
@@ -98,6 +98,8 @@ export function useMap(): MapContextValue {
 const SPAIN: MapView = { lat: 40.2, lng: -3.7, zoom: 5 };
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 const CLICK_SLOP = 5;
+/** Cuántas vistas propias se recuerdan para reconocerlas cuando la app las devuelve con retraso. */
+const COMMITTED_KEPT = 16;
 
 function tileSrc(template: string, subdomains: string, x: number, y: number, z: number) {
   const s = subdomains ? subdomains[Math.abs(x + y) % subdomains.length] : '';
@@ -140,6 +142,12 @@ export const TileMap = React.forwardRef<TileMapHandle, TileMapProps>(function Ti
   const callbacks = React.useRef({ onViewChange, minZoom, maxZoom, scrollZoom, controlled: controlled !== undefined, onMapClick });
   callbacks.current = { onViewChange, minZoom, maxZoom, scrollZoom, controlled: controlled !== undefined, onMapClick };
   const flight = React.useRef(0);
+  const momentum = React.useRef(0);
+  /**
+   * Las últimas vistas que el mapa propuso. Una vista controlada que se parece a alguna es la suya devuelta (quizá
+   * redondeada, o con fotogramas de retraso si la app tarda en pintar); si no se parece a ninguna, la ha puesto la app.
+   */
+  const committed = React.useRef<MapView[]>([]);
 
   // ── Estilo ───────────────────────────────────────────────────────────
   const [internalStyle, setInternalStyle] = React.useState(defaultMapStyle);
@@ -158,6 +166,8 @@ export const TileMap = React.forwardRef<TileMapHandle, TileMapProps>(function Ti
     const { minZoom: lo, maxZoom: hi } = callbacks.current;
     const clamped: MapView = { lat: clamp(next.lat, -85, 85), lng: wrapLng(next.lng), zoom: clamp(next.zoom, lo, hi) };
     viewRef.current = clamped;
+    committed.current.push(clamped);
+    if (committed.current.length > COMMITTED_KEPT) committed.current.shift();
     if (!callbacks.current.controlled) setInternal(clamped);
     callbacks.current.onViewChange?.(clamped);
   }, []);
@@ -172,11 +182,27 @@ export const TileMap = React.forwardRef<TileMapHandle, TileMapProps>(function Ti
     commit(initial.current);
   }, [bounds, defaultView, controlled, size, minZoom, maxZoom, commit]);
 
-  const stopFlight = () => { cancelAnimationFrame(flight.current); flight.current = 0; };
+  /**
+   * Para todo lo que mueve el mapa por su cuenta: el vuelo y la inercia de un arrastre. Lo llama cualquier otro cambio de
+   * vista (vuelo, rueda, teclado, botones, vista controlada nueva), tocar el mapa (también sus botones) y desmontarlo;
+   * si no, la inercia seguiría desplazando el mapa en cada fotograma, peleando con el vuelo o avisando ya desmontado.
+   */
+  const stopMotion = () => {
+    cancelAnimationFrame(flight.current); flight.current = 0;
+    cancelAnimationFrame(momentum.current); momentum.current = 0;
+  };
+
+  // Una vista controlada que no es la que el mapa propuso la ha puesto la app: manda sobre lo que se estuviera moviendo.
+  React.useEffect(() => {
+    if (!controlled) return;
+    // Medio píxel no basta: redondear a 5 decimales mueve hasta ~2 px con zoom 19.
+    if (committed.current.some((mine) => nearView(mine, controlled, { px: 2, zoom: 0.001 }))) return;
+    stopMotion();
+  }, [controlled?.lat, controlled?.lng, controlled?.zoom]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Vuelo con el muelle `move` del tema: se interpola en coordenadas normalizadas del mundo, no en latitud y longitud. */
   const flyTo = React.useCallback((target: Partial<MapView>) => {
-    stopFlight();
+    stopMotion();
     const from = viewRef.current;
     const to: MapView = { lat: target.lat ?? from.lat, lng: target.lng ?? from.lng, zoom: clamp(target.zoom ?? from.zoom, callbacks.current.minZoom, callbacks.current.maxZoom) };
     if (motionDisabled(host.current)) { commit(to); return; }
@@ -204,19 +230,23 @@ export const TileMap = React.forwardRef<TileMapHandle, TileMapProps>(function Ti
   const reset = React.useCallback(() => flyTo(initial.current), [flyTo]);
 
   React.useImperativeHandle(ref, () => ({ flyTo, fitBounds: fit, getView: () => viewRef.current, reset }), [flyTo, fit, reset]);
-  React.useEffect(() => stopFlight, []);
+  React.useEffect(() => stopMotion, []);
 
   // ── Gestos ───────────────────────────────────────────────────────────
   const pointers = React.useRef(new Map<number, Point>());
-  const pinch = React.useRef<{ distance: number; zoom: number } | null>(null);
+  const pinching = React.useRef(false);
   const trackers = React.useMemo(() => ({ x: createVelocityTracker(90), y: createVelocityTracker(90) }), []);
-  const momentum = React.useRef(0);
   const down = React.useRef<{ x: number; y: number; moved: boolean } | null>(null);
 
   /** Mueve el mapa `dx, dy` píxeles (el contenido sigue al dedo). */
   const panBy = (dx: number, dy: number) => {
     const v = viewRef.current; const c = project(v, v.zoom);
     commit({ ...unproject({ x: c.x - dx, y: c.y - dy }, v.zoom), zoom: v.zoom });
+  };
+  /** Pellizco: zoom por la distancia entre los dedos y desplazamiento por su punto medio. */
+  const pinchTo = (from: [Point, Point], to: [Point, Point]) => {
+    const { width, height } = sizeRef.current;
+    commit(pinchView(viewRef.current, from, to, width, height, callbacks.current.minZoom, callbacks.current.maxZoom));
   };
   /** Cambia el zoom dejando fijo el punto bajo `anchor` (relativo al mapa). */
   const zoomAt = (zoom: number, anchor: Point) => {
@@ -281,31 +311,29 @@ export const TileMap = React.forwardRef<TileMapHandle, TileMapProps>(function Ti
   };
 
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    // Tocar el mapa, también sus botones o una ventanita, para lo que se moviera solo: el botón empieza su vuelo desde aquí.
+    stopMotion();
     if (!interactive || (event.target as HTMLElement).closest('[data-map-ui]')) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
-    stopFlight(); cancelAnimationFrame(momentum.current);
     host.current!.setPointerCapture(event.pointerId);
     const p = local(event);
     pointers.current.set(event.pointerId, p);
     trackers.x.reset(); trackers.y.reset();
     trackers.x.add(p.x, event.timeStamp); trackers.y.add(p.y, event.timeStamp);
     down.current = pointers.current.size === 1 ? { x: p.x, y: p.y, moved: false } : null;
-    if (pointers.current.size === 2) {
-      const [a, b] = [...pointers.current.values()];
-      pinch.current = { distance: Math.hypot(a.x - b.x, a.y - b.y), zoom: viewRef.current.zoom };
-    }
+    if (pointers.current.size === 2) pinching.current = true;
     host.current!.setAttribute('data-grabbing', '');
   };
   const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const last = pointers.current.get(event.pointerId);
     if (!last) return;
     const p = local(event);
+    const before = [...pointers.current.values()].slice(0, 2) as [Point, Point];
     pointers.current.set(event.pointerId, p);
     if (down.current && Math.hypot(p.x - down.current.x, p.y - down.current.y) > CLICK_SLOP) down.current.moved = true;
-    if (pointers.current.size >= 2 && pinch.current) {
-      const [a, b] = [...pointers.current.values()];
-      const distance = Math.hypot(a.x - b.x, a.y - b.y);
-      zoomAt(pinch.current.zoom + Math.log2(distance / Math.max(1, pinch.current.distance)), { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    if (pointers.current.size >= 2 && pinching.current) {
+      // Cada movimiento compara con el anterior: los dos dedos arrastran y su separación hace zoom (el mapa va en LTR, `clientX` sin signo).
+      pinchTo(before, [...pointers.current.values()].slice(0, 2) as [Point, Point]);
       return;
     }
     panBy(p.x - last.x, p.y - last.y);
@@ -315,7 +343,7 @@ export const TileMap = React.forwardRef<TileMapHandle, TileMapProps>(function Ti
     if (!pointers.current.has(event.pointerId)) return;
     const p = local(event);
     pointers.current.delete(event.pointerId);
-    if (pointers.current.size < 2) pinch.current = null;
+    if (pointers.current.size < 2) pinching.current = false;
     if (pointers.current.size > 0) return;
     host.current!.removeAttribute('data-grabbing');
     // Un clic de verdad (sin arrastre): medir o avisar a quien escuche.
@@ -348,7 +376,7 @@ export const TileMap = React.forwardRef<TileMapHandle, TileMapProps>(function Ti
       const mode = callbacks.current.scrollZoom;
       if (!interactive || !mode || (mode === 'ctrl' && !(event.ctrlKey || event.metaKey)) || (event.target as HTMLElement).closest('[data-map-ui]')) return;
       event.preventDefault();
-      stopFlight();
+      stopMotion();
       const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
       zoomAt(viewRef.current.zoom - delta * (event.ctrlKey ? 0.01 : 0.0022), local(event));
     };
@@ -380,7 +408,7 @@ export const TileMap = React.forwardRef<TileMapHandle, TileMapProps>(function Ti
       '-': () => flyTo({ zoom: Math.round(viewRef.current.zoom) - 1 }),
       Escape: () => { if (measuringRef.current) { setMeasuring(false); setMeasurePoints([]); } else if (stylesOpen) setStylesOpen(false); },
     };
-    if (keys[event.key]) { if (event.key !== 'Escape') event.preventDefault(); keys[event.key](); }
+    if (keys[event.key]) { if (event.key !== 'Escape') { event.preventDefault(); stopMotion(); } keys[event.key](); }
   };
 
   // ── Teselas ──────────────────────────────────────────────────────────

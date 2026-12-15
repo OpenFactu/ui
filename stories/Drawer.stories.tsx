@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { Story } from '@ladle/react';
 import { Drawer } from '../src/components/Drawer';
+import { Modal } from '../src/components/Modal';
 import { Button } from '../src/components/Button';
 import { Input } from '../src/components/Input';
 import { Textarea } from '../src/components/Textarea';
@@ -53,3 +54,21 @@ export const IzquierdaGrande: Story = () => {
   );
 };
 IzquierdaGrande.storyName = 'Izquierda (lg)';
+
+/** Abierto desde un diálogo: el panel va encima y es quien tiene el foco. */
+export const DesdeUnDialogo: Story = () => {
+  const [modal, setModal] = React.useState(false);
+  const [drawer, setDrawer] = React.useState(false);
+  return (
+    <>
+      <Button onClick={() => setModal(true)}>Abrir diálogo</Button>
+      <Modal isOpen={modal} onClose={() => setModal(false)} title="Factura FAC/2026/0042">
+        <Button variant="secondary" onClick={() => setDrawer(true)}>Ver historial</Button>
+        <Drawer open={drawer} onClose={() => setDrawer(false)} title="Historial">
+          <Input label="Buscar en el historial" />
+        </Drawer>
+      </Modal>
+    </>
+  );
+};
+DesdeUnDialogo.storyName = 'Desde un diálogo';

@@ -11,6 +11,8 @@ import { createVelocityTracker, rubberband } from '../motion/velocity';
 import { nearestIndex, pickSnap, resolveSnapPoints, type SnapPoint } from './internal/snap';
 import { UiIcon } from '../icons';
 import { useI18n } from '../i18n/I18nProvider';
+import { OverlayDepthContext } from './internal/overlayDepth';
+import { useBackdropDismiss } from '../internal/backdrop';
 
 export interface BottomSheetProps {
   open: boolean;
@@ -77,7 +79,12 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
   const [internalSnap, setInternalSnap] = React.useState(defaultSnap);
   const snapIndex = Math.min(controlledSnap ?? internalSnap, heights.length - 1);
   const atTop = snapIndex === heights.length - 1;
+  // Bajando para desmontarse: solo cuando `open` pasa de verdad a falso. Un arrastre que cierra pide `onClose`, pero si
+  // quien la abrió no la cierra (un «¿descartar cambios?» que se cancela) la hoja tiene que volver, no desaparecer.
   const closing = React.useRef(false);
+  const openRef = React.useRef(open);
+  openRef.current = open;
+  const depth = React.useContext(OverlayDepthContext);
   const theme = usePortalTheme(origin, mounted);
 
   React.useEffect(() => {
@@ -94,7 +101,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
       el.style.translate = `0 ${Math.max(0, maxHeight - visible)}px`;
       if (scrim.current) scrim.current.style.opacity = String(Math.max(0, Math.min(1, visible / Math.max(1, heights[0] ?? 1))));
     },
-    onRest: (visible) => { if (closing.current && visible <= 1) { closing.current = false; setMounted(false); } },
+    onRest: (visible) => { if (closing.current && !openRef.current && visible <= 1) { closing.current = false; setMounted(false); } },
   });
 
   const setSnap = React.useCallback((index: number) => {
@@ -129,8 +136,9 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
 
   useScrollLock(modal && mounted);
   // Al abrir, el foco va a la propia hoja (no al primer botón, que quedaría resaltado sin que nadie lo haya elegido).
-  useFocusTrap(sheet, { enabled: mounted && modal, initialFocusRef: initialFocusRef ?? (sheet as React.RefObject<HTMLElement | null>) });
+  useFocusTrap(sheet, { enabled: mounted && modal, priority: depth, initialFocusRef: initialFocusRef ?? (sheet as React.RefObject<HTMLElement | null>) });
   useEscapeStack(titleId, open && dismissible, onClose);
+  const scrimDismiss = useBackdropDismiss(onClose, dismissible);
 
   // ── Arrastre ─────────────────────────────────────────────────────────
   const drag = React.useRef<{ id: number; startY: number; startH: number; active: boolean; fromContent: boolean } | null>(null);
@@ -174,7 +182,13 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
     const v = -tracker.velocity(event.timeStamp);
     const h = spring.get();
     const target = pickSnap(h, v, heights, { dismissible });
-    if (target === -1) { closing.current = true; spring.to(0, { velocity: v * 1000 }); onClose(); return; }
+    if (target === -1) {
+      spring.to(0, { velocity: v * 1000 });
+      onClose();
+      // Si tras pedir el cierre sigue abierta (el padre no cerró, o lo pregunta antes), vuelve a su anclaje.
+      setTimeout(() => { if (openRef.current && !closing.current) spring.to(heights[snapIndex] ?? heights[0]); }, 0);
+      return;
+    }
     spring.to(heights[target], { velocity: v * 1000 });
     if (target !== snapIndex) setSnap(target);
   };
@@ -186,7 +200,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
       <span hidden ref={origin} />
       {createPortal(
         <div className="k-bottom-sheet-root" data-modal={modal || undefined} style={zIndex !== undefined ? { zIndex } : undefined}>
-          {modal && <div ref={scrim} className="k-bottom-sheet-scrim" onClick={dismissible ? onClose : undefined} />}
+          {modal && <div ref={scrim} className="k-bottom-sheet-scrim" {...scrimDismiss} />}
           <div
             ref={sheet}
             role="dialog"

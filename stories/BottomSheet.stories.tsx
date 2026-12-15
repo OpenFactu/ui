@@ -39,3 +39,23 @@ export const SinFondo: Story = () => {
     </div>
   );
 };
+
+/** El padre decide si se cierra: con cambios sin guardar, arrastrarla hacia abajo la devuelve a su sitio. */
+export const CierreConfirmado: Story = () => {
+  const [open, setOpen] = React.useState(false);
+  const [aviso, setAviso] = React.useState(false);
+  return (
+    <div className="flex flex-col items-start gap-3">
+      <Button onClick={() => { setAviso(false); setOpen(true); }}>Editar nota</Button>
+      <BottomSheet
+        open={open}
+        onClose={() => setAviso(true)}
+        title="Nota sin guardar"
+        footer={<Button variant="secondary" onClick={() => setOpen(false)}>Descartar y cerrar</Button>}
+      >
+        <p className="m-0 text-[13px]" data-testid="aviso">{aviso ? 'Hay cambios sin guardar: descártalos para cerrar.' : 'Escribe algo y prueba a cerrarla.'}</p>
+      </BottomSheet>
+    </div>
+  );
+};
+CierreConfirmado.storyName = 'Cierre confirmado';

@@ -318,10 +318,21 @@ export const AccionesEnLote: Story = () => {
   );
 };
 
-/** Columnas fijas a izquierda y derecha: al desplazar en horizontal, la sombra marca lo que pasa por debajo. */
-export const ColumnasFijasYTotales: Story = () => (
-  <div className="max-w-[760px]">
+/**
+ * Columnas fijas a izquierda y derecha: al desplazar en horizontal, la sombra marca lo que pasa por debajo. Clic derecho
+ * en una cabecera (mantener pulsado en táctil, Mayús+F10 con el foco en ella) para fijar o soltar columnas.
+ */
+export const ColumnasFijasYTotales: Story = () => {
+  const [fijadas, setFijadas] = React.useState<string[]>(['Número']);
+  return (
+  <div className="flex max-w-[760px] flex-col gap-2">
+    <p className="text-[12px] text-[var(--fg-muted,#52606f)]">
+      Clic derecho en una cabecera para fijarla o soltarla. Fijadas: <strong>{fijadas.join(', ') || 'ninguna'}</strong>
+    </p>
     <Table
+      pinnedColumns={fijadas}
+      onPinnedColumnsChange={setFijadas}
+      showColumnToggle
       columns={[
         { ...FILTRABLES[0], pin: 'left' },
         { ...FILTRABLES[1], className: 'whitespace-nowrap' },
@@ -338,7 +349,8 @@ export const ColumnasFijasYTotales: Story = () => (
       rowActions={(f) => [{ label: 'Abrir', onClick: () => console.log(f.number) }, { label: 'Anular', destructive: true, onClick: () => {} }]}
     />
   </div>
-);
+  );
+};
 
 export const TodoJunto: Story = () => (
   <Table

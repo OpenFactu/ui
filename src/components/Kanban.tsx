@@ -12,7 +12,8 @@ import { useFlip } from '../motion/useFlip';
 import { motionDisabled, readSpringCss } from '../motion/dom';
 import { IconSwap, usePopOnChange } from './Microinteractions';
 import { createVelocityTracker } from '../motion/velocity';
-import { dueLabel, dueState, finalIndex, keyboardTarget, laneToColumnIndex } from './internal/kanban';
+import { dueLabel, dueState, finalIndex, keyboardTarget, laneStepIndex, laneToColumnIndex } from './internal/kanban';
+import { aInstante } from '../internal/fechas';
 import { useI18n } from '../i18n/I18nProvider';
 
 export type KanbanTone = 'default' | 'accent' | 'success' | 'warning' | 'danger' | 'info';
@@ -214,7 +215,8 @@ export const Kanban: React.FC<KanbanProps> = ({
   const kt = m.kanban;
   const ariaLabel = ariaLabelProp ?? kt.label;
   const mobile = useIsMobile();
-  const hoy = React.useMemo(() => (today ? new Date(today) : new Date()), [today]);
+  // `aInstante`: un `'2026-07-06'` es ese día en el huso local (con `new Date` sería medianoche UTC, el día 5 en América).
+  const hoy = React.useMemo(() => (today ? aInstante(today) : new Date()), [today]);
   const [arrastre, setArrastre] = React.useState<Arrastre | null>(null);
   const [soltada, setSoltada] = React.useState<string | null>(null);
   const [anuncio, setAnuncio] = React.useState('');
@@ -694,8 +696,11 @@ export const Kanban: React.FC<KanbanProps> = ({
                           >
                             {mobile && onCardMove && !card.locked && <div className="k-kanban-mobile-actions" onClick={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}><DropdownMenu items={[
                               ...columns.filter(target => !target.locked && target.id !== col.id).map(target => ({ label: format(kt.moveTo, { column: etiquetaDe(target) }), onClick: () => onCardMove(card, { columnId: target.id, index: target.cards.length, laneId: desde.laneId }, desde) })),
-                              { label: kt.moveUp, disabled: index === 0 || col.locked, onClick: () => onCardMove(card, { columnId: col.id, index: index - 1, laneId: desde.laneId }, desde) },
-                              { label: kt.moveDown, disabled: index === col.cards.length - 1 || col.locked, onClick: () => onCardMove(card, { columnId: col.id, index: index + 1, laneId: desde.laneId }, desde) },
+                              // Subir y bajar se mueven entre las tarjetas de su carril, no entre las de toda la columna.
+                              ...([[kt.moveUp, -1], [kt.moveDown, 1]] as const).map(([label, paso]) => {
+                                const destino = laneStepIndex(suyas.map(c => col.cards.indexOf(c)), posCelda, paso);
+                                return { label, disabled: destino === null || col.locked, onClick: () => { if (destino !== null) onCardMove(card, { columnId: col.id, index: destino, laneId: desde.laneId }, desde); } };
+                              }),
                             ]} aria-label={format(kt.moveCard, { title: tituloDe(card) })}><UiIcon slot="more-horizontal" size={18} /></DropdownMenu></div>}
                             {renderCard ? renderCard(card, col) : <ContenidoTarjeta card={card} hoy={hoy} onDone={onCardDone} />}
                           </div>
@@ -756,7 +761,7 @@ export const Kanban: React.FC<KanbanProps> = ({
 const ContenidoTarjeta: React.FC<{ card: KanbanCard; hoy: Date; onDone?: (card: KanbanCard, done: boolean) => void }> = ({ card, hoy, onDone }) => {
   const { messages: { kanban: kc, dates }, format: fmt } = useI18n();
   const nombre = texto(card.title, card.id);
-  const due = card.due ? new Date(card.due) : null;
+  const due = card.due ? aInstante(card.due) : null;
   const estadoDue = due ? (card.done ? 'done' : dueState(due, hoy)) : null;
   const personas = card.assignees ?? [];
   const pie = due || card.progress || card.comments || card.attachments || personas.length > 0;

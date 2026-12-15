@@ -38,15 +38,21 @@ const BUILT_IN: MapStyleDefinition[] = [
   { id: 'mono-dark', label: STYLE_NAMES['mono-dark'], tileUrl: OSM, attribution: OSM_ATTRIBUTION, filter: 'grayscale(1) invert(1) contrast(1.15) brightness(0.78)', tone: 'dark' },
 ];
 
-const registry = new Map<string, MapStyleDefinition>(BUILT_IN.map((style) => [style.id, style]));
-const builtInIds = new Set(BUILT_IN.map((style) => style.id));
+/**
+ * Por id, una pila: el último registrado manda y, al quitarlo, vuelve el anterior. Los incluidos están siempre en el
+ * fondo de la suya, así que sustituir `standard` no lo pierde: al dar de baja el sustituto, vuelve el de serie.
+ */
+const registry = new Map<string, MapStyleDefinition[]>(BUILT_IN.map((style) => [style.id, [style]]));
+const builtIns = new Set<MapStyleDefinition>(BUILT_IN);
 const listeners = new Set<() => void>();
-let snapshot: readonly MapStyleDefinition[] = [...registry.values()];
-const emit = () => { snapshot = [...registry.values()]; listeners.forEach((listener) => listener()); };
+const top = (stack: MapStyleDefinition[]) => stack[stack.length - 1];
+let snapshot: readonly MapStyleDefinition[] = [...registry.values()].map(top);
+const emit = () => { snapshot = [...registry.values()].map(top); listeners.forEach((listener) => listener()); };
 
 /**
  * Añade (o sustituye) un estilo de mapa: tu propio proveedor de teselas, un estilo corporativo, un mapa de calor ya
- * renderizado… Queda disponible en el selector de estilos y como `mapStyle="mi-id"`.
+ * renderizado… Queda disponible en el selector de estilos y como `mapStyle="mi-id"`. Devuelve la función que lo quita:
+ * quita solo este registro y, si tapaba a otro con el mismo id (también a uno incluido), ese vuelve.
  *
  * ```ts
  * registerMapStyle({ id: 'empresa', label: 'Empresa', tileUrl: 'https://tiles.miempresa.com/{z}/{x}/{y}.png', attribution: '© Mi empresa' });
@@ -56,19 +62,34 @@ export function registerMapStyle(style: MapStyleDefinition): () => void {
   if (!style.id || !/\{z\}/.test(style.tileUrl) || !/\{x\}/.test(style.tileUrl) || !/\{y\}/.test(style.tileUrl)) {
     throw new Error(`El estilo de mapa «${style.id}» necesita un tileUrl con {z}, {x} e {y}.`);
   }
-  registry.set(style.id, style);
+  // Una copia: el mismo objeto registrado dos veces tiene que darse de baja dos veces.
+  const entry = { ...style };
+  registry.set(style.id, [...(registry.get(style.id) ?? []), entry]);
   emit();
-  return () => unregisterMapStyle(style.id);
+  return () => {
+    const stack = registry.get(style.id);
+    if (!stack?.includes(entry)) return;
+    const kept = stack.filter((item) => item !== entry);
+    if (kept.length) registry.set(style.id, kept); else registry.delete(style.id);
+    emit();
+  };
 }
 
-/** Quita un estilo registrado (los incluidos no se pueden quitar, solo sustituir). */
+/** Quita todo lo registrado con ese id; si era uno incluido, vuelve el de serie (los incluidos no se pueden quitar). */
 export function unregisterMapStyle(id: string): void {
-  if (builtInIds.has(id) || !registry.delete(id)) return;
+  const stack = registry.get(id);
+  if (!stack) return;
+  const kept = stack.filter((item) => builtIns.has(item));
+  if (kept.length === stack.length) return;
+  if (kept.length) registry.set(id, kept); else registry.delete(id);
   emit();
 }
 
 export const getMapStyles = (): readonly MapStyleDefinition[] => snapshot;
-export const getMapStyle = (id: string): MapStyleDefinition => registry.get(id) ?? registry.get('standard')!;
+export const getMapStyle = (id: string): MapStyleDefinition => {
+  const stack = registry.get(id) ?? registry.get('standard')!;
+  return top(stack);
+};
 
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 

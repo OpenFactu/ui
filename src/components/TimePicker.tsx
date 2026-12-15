@@ -48,6 +48,20 @@ export function parseTime(text: string): string | null {
 }
 
 /**
+ * Índice de la opción más cercana a una hora `HH:mm` (a igual distancia, la anterior). -1 si no hay opciones. Al
+ * escribir, el resaltado de la lista salta aquí.
+ */
+export function closestTimeOption(options: readonly string[], hhmm: string): number {
+  const target = toMinutes(hhmm);
+  let best = -1; let bestDistance = Infinity;
+  options.forEach((option, i) => {
+    const distance = Math.abs(toMinutes(option) - target);
+    if (distance < bestDistance) { best = i; bestDistance = distance; }
+  });
+  return best;
+}
+
+/**
  * Hora con lista de opciones y escritura libre: se puede escribir «930» o «9:30» y se entiende, o elegir de la lista
  * (flechas, Intro, Escape). La lista se abre con la hora actual a la vista.
  */
@@ -62,6 +76,8 @@ export const TimePicker: React.FC<TimePickerProps> = ({
   const [open, setOpen] = React.useState(false);
   const [text, setText] = React.useState(value ?? '');
   const [active, setActive] = React.useState(-1);
+  /** Lo último fue escribir (no moverse por la lista): Intro confirma el texto, no la opción resaltada. */
+  const [typed, setTyped] = React.useState(false);
   const listRef = React.useRef<HTMLUListElement>(null);
   const options = React.useMemo(() => {
     const out: string[] = [];
@@ -75,14 +91,16 @@ export const TimePicker: React.FC<TimePickerProps> = ({
   // Al abrir, la lista se coloca en la hora elegida (o en la más cercana a la actual).
   React.useEffect(() => {
     if (!open) return;
+    // Si se abre al escribir, la lista va a lo escrito.
+    const parsed = typed ? parseTime(text) : null;
     const target = value ?? fromMinutes(new Date().getHours() * 60 + new Date().getMinutes());
-    let index = options.findIndex((o) => o >= target);
+    let index = parsed ? closestTimeOption(options, parsed) : options.findIndex((o) => o >= target);
     if (index === -1) index = options.length - 1;
     setActive(index);
     requestAnimationFrame(() => listRef.current?.children[index]?.scrollIntoView({ block: 'center' }));
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const commit = (next: string | null) => { onChange(next); setText(next ?? ''); setOpen(false); };
+  const commit = (next: string | null) => { onChange(next); setText(next ?? ''); setTyped(false); setOpen(false); };
   const commitText = () => {
     if (!text.trim()) { if (value !== null) onChange(null); return; }
     const parsed = parseTime(text);
@@ -95,10 +113,25 @@ export const TimePicker: React.FC<TimePickerProps> = ({
       if (!open) { setOpen(true); return; }
       const next = Math.max(0, Math.min(options.length - 1, active + (event.key === 'ArrowDown' ? 1 : -1)));
       setActive(next);
+      setTyped(false);
       listRef.current?.children[next]?.scrollIntoView({ block: 'nearest' });
     } else if (event.key === 'Enter') {
       event.preventDefault();
+      // Lo escrito manda («9:40» aunque la lista vaya de 15 en 15); si no se entiende, se vuelve a la hora que había.
+      if (typed) { const parsed = parseTime(text); if (parsed) commit(parsed); else commitText(); return; }
       if (open && active >= 0) commit(options[active]); else commitText();
+    }
+  };
+
+  const onType = (next: string) => {
+    setText(next);
+    setTyped(true);
+    if (!open) setOpen(true);
+    const parsed = parseTime(next);
+    const index = parsed ? closestTimeOption(options, parsed) : -1;
+    if (index >= 0) {
+      setActive(index);
+      listRef.current?.children[index]?.scrollIntoView({ block: 'nearest' });
     }
   };
 
@@ -121,9 +154,9 @@ export const TimePicker: React.FC<TimePickerProps> = ({
           disabled={disabled}
           placeholder={placeholder}
           value={text}
-          onChange={(e) => { setText(e.target.value); if (!open) setOpen(true); }}
+          onChange={(e) => onType(e.target.value)}
           onFocus={() => setOpen(true)}
-          onBlur={() => { commitText(); }}
+          onBlur={() => { commitText(); setTyped(false); }}
           onKeyDown={onKeyDown}
           className={cn(
             'w-full rounded-[var(--k-radius-xs,2px)] border border-[var(--border-default,#e2e8f0)] bg-[var(--bg-card,#ffffff)] py-2 ps-8 pe-3 text-[length:calc(13px*var(--k-text-scale,1))] font-mono tabular-nums text-[var(--fg-default,#0a1628)]',

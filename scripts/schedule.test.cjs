@@ -150,6 +150,17 @@ test('kanban: destino con teclado salta la propia tarjeta', () => {
   assert.equal(kb.keyboardTarget(-1, 2, false, 0), 0);
 });
 
+test('kanban: subir y bajar se mueven dentro del carril', () => {
+  // Columna [A(l1), B(l2), C(l1)]: el carril l1 son los índices 0 y 2.
+  assert.equal(kb.laneStepIndex([0, 2], 0, 1), 2, 'A baja detrás de C: quitada A, C queda en 1 y A entra en 2');
+  assert.equal(kb.laneStepIndex([0, 2], 1, -1), 0, 'C sube delante de A');
+  assert.equal(kb.laneStepIndex([0, 2], 0, -1), null, 'la primera del carril no sube');
+  assert.equal(kb.laneStepIndex([0, 2], 1, 1), null, 'la última del carril no baja');
+  // Sin carriles es la columna entera: índice ± 1.
+  assert.equal(kb.laneStepIndex([0, 1, 2], 1, 1), 2);
+  assert.equal(kb.laneStepIndex([0, 1, 2], 1, -1), 0);
+});
+
 const tf = require('../src/components/internal/tableFilters.ts');
 
 test('tabla: filtros por tipo', () => {
@@ -191,4 +202,27 @@ test('tabla: agregados y páginas', () => {
   assert.deepEqual(tf.pageItems(7, 14), [1, null, 6, 7, 8, null, 14]);
   assert.deepEqual(tf.pageItems(14, 14), [1, null, 10, 11, 12, 13, 14]);
   for (let p = 1; p <= 30; p++) assert.equal(tf.pageItems(p, 30).length, 7);
+});
+
+const pin = require('../src/components/table/pinning.ts');
+
+test('tabla: columnas fijadas, en el orden en que se fijaron y con sus distancias', () => {
+  const cols = [{ k: 'a' }, { k: 'b' }, { k: 'c', pin: 'right' }, { k: 'd' }, { k: 'e' }];
+  const key = (c) => c.k; const pinOf = (c) => c.pin;
+  const r = pin.arrangeColumns(cols, key, ['d', 'b'], pinOf);
+  assert.deepEqual(r.columns.map(key), ['d', 'b', 'a', 'e', 'c'], 'fijadas delante en su orden; la de la derecha al final');
+  assert.deepEqual([r.start, r.end], [2, 1]);
+  const conDerecha = pin.arrangeColumns(cols, key, ['c'], pinOf);
+  assert.deepEqual(conDerecha.columns.map(key), ['c', 'a', 'b', 'd', 'e'], 'fijar una de la derecha la lleva al inicio');
+  assert.deepEqual([conDerecha.start, conDerecha.end], [1, 0]);
+  assert.deepEqual(pin.arrangeColumns(cols, key, ['zz', 'a', 'a'], pinOf).columns.map(key), ['a', 'b', 'd', 'e', 'c'], 'claves ocultas o repetidas no cuentan');
+  assert.deepEqual(pin.togglePinned(['a'], 'd'), ['a', 'd']);
+  assert.deepEqual(pin.togglePinned(['a', 'd'], 'a'), ['d']);
+  assert.deepEqual(pin.declaredPins(cols, key, true, pinOf), ['a']);
+  assert.deepEqual(pin.declaredPins([{ k: 'x', pin: 'left' }, { k: 'a' }, { k: 'y', pin: 'left' }], key, false, pinOf), ['x', 'y']);
+  assert.deepEqual(pin.declaredPins([{ k: 'c', pin: 'right' }], key, true, pinOf), [], 'stickyFirstColumn no saca una de la derecha');
+  // Casilla (32) + dos fijadas (120, 90): cada una se pega donde acaba la anterior.
+  assert.deepEqual(pin.stickyStarts([32, 120, 90, 200, 50], 3), [0, 32, 152]);
+  assert.deepEqual(pin.stickyEnds([32, 120, 90, 200, 50], 2), { 4: 0, 3: 50 });
+  assert.deepEqual(pin.stickyStarts([10], 3), [0]);
 });

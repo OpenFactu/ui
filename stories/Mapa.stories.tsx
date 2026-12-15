@@ -27,6 +27,26 @@ export const Basico: Story = () => {
   );
 };
 
+/** Vista controlada que la app guarda redondeada: el mapa la reconoce como suya y sigue su vuelo o su inercia; otra vista, en cambio, los corta. */
+export const VistaControlada: Story = () => {
+  const ref = React.useRef<TileMapHandle>(null);
+  const [view, setView] = React.useState({ lat: 40.4168, lng: -3.7038, zoom: 11 });
+  const round = (v: { lat: number; lng: number; zoom: number }) => ({ lat: +v.lat.toFixed(5), lng: +v.lng.toFixed(5), zoom: +v.zoom.toFixed(3) });
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="secondary" onClick={() => ref.current?.flyTo({ lat: 40.4168, lng: -3.7038, zoom: 12 })}>Volar a Madrid</Button>
+        <Button size="sm" variant="secondary" onClick={() => setView({ lat: 43.263, lng: -2.935, zoom: 11 })}>Centrar en Bilbao</Button>
+        <output data-testid="vista">{view.lat}, {view.lng} · z{view.zoom}</output>
+      </div>
+      <TileMap ref={ref} className="h-[460px]" view={view} onViewChange={(v) => setView(round(v))}>
+        <Marker lat={40.4168} lng={-3.7038} label="Oficina central" />
+        <Marker lat={43.263} lng={-2.935} label="Bilbao" />
+      </TileMap>
+    </div>
+  );
+};
+
 export const Agrupados: Story = () => {
   const points = React.useMemo(() => [
     ...CITIES,

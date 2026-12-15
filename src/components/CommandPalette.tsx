@@ -9,6 +9,9 @@ import { UiIcon } from '../icons';
 import { cn } from '../utils';
 import { useEscapeStack } from '../internal/escapeStack';
 import { useScrollLock } from '../hooks/useScrollLock';
+import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useBackdropDismiss } from '../internal/backdrop';
+import { OverlayDepthContext } from './internal/overlayDepth';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
 import { useI18n } from '../i18n/I18nProvider';
 
@@ -111,6 +114,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = (rawProps) => {
   const [activeIndex, setActiveIndex] = React.useState(0);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const listRef = React.useRef<HTMLDivElement>(null);
+  const dialogRef = React.useRef<HTMLDivElement>(null);
+  const depth = React.useContext(OverlayDepthContext);
   const debounced = useDebouncedValue(term, debounceMs);
 
   // Las últimas búsquedas se guardan en el navegador, no en el estado: lo que
@@ -119,6 +124,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = (rawProps) => {
   const { recent: recientes, remember: recordar, clear: olvidar } = useRecentSearches(recentKey, maxRecent, open);
 
   useScrollLock(open);
+  // Es un diálogo modal: Tab no sale de él, el foco entra en la caja y al cerrar vuelve a donde estaba.
+  useFocusTrap(dialogRef, { enabled: open, priority: depth, initialFocusRef: inputRef as React.RefObject<HTMLElement | null> });
+  const backdrop = useBackdropDismiss(onClose);
 
   // Escape en `document` y no solo en el campo: al pulsar «ver todos» o una
   // búsqueda reciente el foco se va del input, y hasta ahora Escape dejaba de
@@ -136,8 +144,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = (rawProps) => {
     if (open) {
       setTerm('');
       setActiveIndex(0);
-      const t = setTimeout(() => inputRef.current?.focus(), 30);
-      return () => clearTimeout(t);
     }
   }, [open]);
 
@@ -204,9 +210,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = (rawProps) => {
   return createPortal(
     <div
       className="k-command-overlay fixed inset-0 z-[var(--k-z-modal,99999)] flex items-start justify-center p-4 pt-[12vh] bg-[color-mix(in_srgb,var(--k-ink-900)_45%,transparent)] backdrop-blur-sm"
-      onClick={onClose}
+      {...backdrop}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={cp.label}

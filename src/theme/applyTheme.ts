@@ -41,6 +41,12 @@ function syncFontLink(fontFamily: string): void {
   }
 }
 
+/**
+ * Variables que `applyTheme` escribió en cada elemento. Al volver a aplicar se quitan las que ya no tocan (un token de
+ * plugin dado de baja, una entrada de `vars` que desaparece), en vez de quedarse inline para siempre.
+ */
+const written = new WeakMap<HTMLElement, Set<string>>();
+
 const TRANSITION_CLASS = 'k-theme-transition';
 const transitionTimers = new WeakMap<HTMLElement, ReturnType<typeof setTimeout>>();
 /** Activa durante un instante la clase que anima colores, bordes y sombras (ver `material.css`). */
@@ -82,9 +88,12 @@ export function applyTheme(
   // Los tokens de plugins van los últimos: pueden añadir variables propias y
   // también pisar una de la librería si lo necesitan.
   const vars = { ...themeToCssVars(resolved), ...getRegisteredTokens() };
+  const previous = written.get(el);
+  if (previous) for (const key of previous) if (!(key in vars)) el.style.removeProperty(key);
   for (const [key, value] of Object.entries(vars)) {
     el.style.setProperty(key, value);
   }
+  written.set(el, new Set(Object.keys(vars)));
 
   if (applyDarkClass) el.classList.toggle('dark', resolved.mode === 'dark');
   if (injectFontLink && isRoot) syncFontLink(resolved.typography.fontFamily);
@@ -101,13 +110,13 @@ export function applyTheme(
   return resolved;
 }
 
-/** Retira las variables inline puestas por {@link applyTheme}. */
+/** Retira las variables inline puestas por {@link applyTheme} (también las de `vars` y las de tokens de plugins). */
 export function clearTheme(target?: HTMLElement | null): void {
   if (typeof document === 'undefined') return;
   const el = target ?? document.documentElement;
-  for (const key of Object.keys(themeToCssVars(resolveTheme()))) {
-    el.style.removeProperty(key);
-  }
+  const keys = new Set([...Object.keys(themeToCssVars(resolveTheme())), ...(written.get(el) ?? [])]);
+  for (const key of keys) el.style.removeProperty(key);
+  written.delete(el);
   el.style.removeProperty('background');
   for (const name of THEME_ATTRS) el.removeAttribute(name);
 }

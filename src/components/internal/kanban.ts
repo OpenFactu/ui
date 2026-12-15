@@ -15,6 +15,20 @@ export function laneToColumnIndex(lanes: readonly string[], lane: string, pos: n
 }
 
 /**
+ * «Subir» o «Bajar» una tarjeta un puesto dentro de su carril. `laneIndices` son los índices en la columna de las
+ * tarjetas del carril, en orden; `pos`, la posición de la tarjeta entre ellas. Devuelve el índice final en la columna
+ * (el que espera `onCardMove`, ya sin la tarjeta) o `null` si ya está en el extremo. Sin carriles, `laneIndices` es la
+ * columna entera y el resultado es `índice ± 1`.
+ */
+export function laneStepIndex(laneIndices: readonly number[], pos: number, delta: -1 | 1): number | null {
+  const neighbour = laneIndices[pos + delta];
+  if (neighbour === undefined || pos < 0 || pos >= laneIndices.length) return null;
+  // Subiendo, ocupa el sitio de la vecina; bajando, al quitarla de su sitio la vecina corre uno arriba y la tarjeta
+  // queda justo detrás de ella en su índice original.
+  return neighbour;
+}
+
+/**
  * Índice final al soltar. El destino se calcula sobre la lista tal y como se ve, que en la misma columna todavía
  * incluye la tarjeta arrastrada: al moverla hacia abajo hay que restar uno. `null` si queda donde estaba.
  */

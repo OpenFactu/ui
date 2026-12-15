@@ -1,7 +1,7 @@
 import { useElementSize } from '../hooks/useResizeObserver';
 import * as React from 'react';
 import { cn } from '../utils';
-import { buildOffsets, computeRange, indexAt, scrollOffsetFor } from './internal/virtual';
+import { buildOffsets, computeRange, heightKey, indexAt, mergeHeights, scrollOffsetFor } from './internal/virtual';
 
 export interface VirtualListHandle {
   scrollToIndex: (index: number, align?: 'start' | 'center' | 'end' | 'auto') => void;
@@ -46,21 +46,24 @@ function VirtualListInner<T>(
 ) {
   const scroller = React.useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = React.useState(0);
-  const [measured, setMeasured] = React.useState<Map<React.Key, number>>(() => new Map());
+  const [measured, setMeasured] = React.useState<ReadonlyMap<string, number>>(() => new Map());
   const variable = typeof itemHeight === 'function';
   const shouldMeasure = measure ?? variable;
   const keyOf = React.useCallback((item: T, index: number) => (getKey ? getKey(item, index) : index), [getKey]);
 
   const { offsets, total } = React.useMemo(() => buildOffsets(items.length, (i) => {
-    const known = shouldMeasure ? measured.get(keyOf(items[i], i)) : undefined;
+    const known = shouldMeasure ? measured.get(heightKey(keyOf(items[i], i))) : undefined;
     return known ?? (typeof itemHeight === 'function' ? itemHeight(items[i], i) : itemHeight);
   }), [items, itemHeight, measured, shouldMeasure, keyOf]);
 
   const viewport = useElementSize(scroller).height;
   const { start, end } = computeRange(offsets, items.length, scrollTop, viewport || 600, overscan);
 
-  // Medir las filas pintadas: un único cambio de estado por fotograma con todas las alturas nuevas.
-  const pending = React.useRef(new Map<React.Key, number>());
+  // Medir las filas pintadas. `data-vkey` es el texto de la clave, el mismo con el que se guardan (`heightKey`).
+  // Los cambios de tamaño posteriores (una imagen que carga, otro ancho) llegan por el observador: un único cambio de
+  // estado por fotograma con todas las alturas nuevas.
+  const rowEls = React.useRef(new Set<HTMLElement>());
+  const pending = React.useRef(new Map<string, number>());
   const frame = React.useRef(0);
   const observer = React.useMemo(() => (typeof ResizeObserver === 'undefined' || !shouldMeasure ? null : new ResizeObserver((entries, self) => {
     for (const entry of entries) {
@@ -71,25 +74,45 @@ function VirtualListInner<T>(
       if (!el.isConnected) { self.unobserve(el); continue; }
       const h = Math.round(el.offsetHeight);
       if (key === undefined || h === 0) continue;
-      pending.current.set(isNaN(Number(key)) ? key : Number(key), h);
+      pending.current.set(key, h);
     }
     cancelAnimationFrame(frame.current);
     frame.current = requestAnimationFrame(() => {
       const batch = pending.current; pending.current = new Map();
-      setMeasured((prev) => {
-        let changed = false; const next = new Map(prev);
-        batch.forEach((h, k) => { if (next.get(k) !== h) { next.set(k, h); changed = true; } });
-        return changed ? next : prev;
-      });
+      setMeasured((prev) => mergeHeights(prev, batch));
     });
   })), [shouldMeasure]);
   React.useEffect(() => () => { observer?.disconnect(); cancelAnimationFrame(frame.current); }, [observer]);
   // Estable para que React solo la llame al montar y desmontar cada fila (no en cada render).
   const observeRow = React.useCallback((el: HTMLDivElement | null) => {
     if (!el || !observer) return;
+    rowEls.current.add(el);
     observer.observe(el);
-    return () => observer.unobserve(el);
+    return () => { rowEls.current.delete(el); observer.unobserve(el); };
   }, [observer]);
+  // Las filas recién montadas se miden antes de que se vean. Esperando al observador (que avisa después del diseño, y
+  // la altura llegaba un fotograma más tarde) la fila se pintaba con la altura estimada y pisaba a la siguiente o
+  // dejaba un hueco; con la página cargada, durante varios fotogramas. Cambiar el estado aquí vuelve a pintar antes
+  // de mostrar nada.
+  // Acotado: cada fila se mide así una sola vez (al montarse; sus cambios posteriores llegan por el observador) y como
+  // mucho unas pocas correcciones seguidas antes de pintar. Si las alturas no se asientan (una barra de scroll que
+  // aparece y desaparece y vuelve a partir el texto), lo termina el observador en lugar de encadenar renders.
+  const measuredOnMount = React.useRef(new WeakSet<HTMLElement>());
+  const syncPasses = React.useRef(0);
+  React.useLayoutEffect(() => {
+    if (!observer) return;
+    const batch: [string, number][] = [];
+    rowEls.current.forEach((el) => {
+      if (measuredOnMount.current.has(el)) return;
+      measuredOnMount.current.add(el);
+      const key = el.dataset.vkey;
+      if (key !== undefined && el.isConnected) batch.push([key, Math.round(el.offsetHeight)]);
+    });
+    if (batch.length === 0 || mergeHeights(measured, batch) === measured) return;
+    if (syncPasses.current >= 3) return;
+    if (syncPasses.current++ === 0) requestAnimationFrame(() => { syncPasses.current = 0; });
+    setMeasured((prev) => mergeHeights(prev, batch));
+  });
 
   // Ancla del scroll: la fila de arriba y cuánto de ella queda por encima. Cuando una medición cambia la altura de
   // filas anteriores (al saltar con `scrollToIndex` o arrastrando la barra), se recoloca el scroll para que lo que se
@@ -150,7 +173,7 @@ function VirtualListInner<T>(
                 role={itemRole}
                 aria-setsize={itemRole ? items.length : undefined}
                 aria-posinset={itemRole ? index + 1 : undefined}
-                data-vkey={String(key)}
+                data-vkey={heightKey(key)}
                 className="k-virtual-row"
                 style={{ transform: `translateY(${offsets[index]}px)`, height: shouldMeasure ? undefined : offsets[index + 1] - offsets[index] }}
                 ref={observeRow}

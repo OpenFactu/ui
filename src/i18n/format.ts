@@ -16,11 +16,12 @@ export function getPluralRules(lang: string): Intl.PluralRules {
 export const isPlural = (value: unknown): value is PluralMessage =>
   typeof value === 'object' && value !== null && !Array.isArray(value) && typeof (value as PluralMessage).other === 'string';
 
-/** Elige la forma de un plural para `count`. */
+/** Elige la forma de un plural para `count`. Una forma que no sea texto cae en `other`. */
 export function pickPlural(value: PluralMessage, count: number, lang = 'es'): string {
-  if (count === 0 && value.zero !== undefined) return value.zero;
-  const form = getPluralRules(lang).select(count) as keyof PluralMessage;
-  return value[form] ?? value.other;
+  if (count === 0 && typeof value.zero === 'string') return value.zero;
+  const form = getPluralRules(lang).select(Number.isFinite(count) ? count : 0) as keyof PluralMessage;
+  const text = value[form];
+  return typeof text === 'string' ? text : value.other;
 }
 
 const warned = new Set<string>();
@@ -28,16 +29,21 @@ const warned = new Set<string>();
 /**
  * Rellena un valor del catálogo. Un plural usa `vars.count` y cambia `#` por él; `{nombre}` se cambia por
  * `vars.nombre`. Una variable que falta se deja tal cual (y avisa una vez), para que se note sin romper la interfaz.
+ * Un valor que no es texto, plural ni lista (un `null` o un objeto que llega por prop) da `''` en vez de lanzar.
  */
 export function formatMessage(value: MessageValue | undefined, vars?: MessageVars, lang = 'es'): string {
-  if (value === undefined) return '';
-  if (Array.isArray(value)) return value.join(', ');
+  if (value === undefined || value === null) return '';
+  if (Array.isArray(value)) return value.filter((item) => typeof item === 'string' || typeof item === 'number').join(', ');
   let text: string;
-  if (isPlural(value)) {
+  if (typeof value === 'string') {
+    text = value;
+  } else if (isPlural(value)) {
     const count = Number(vars?.count ?? 0);
     text = pickPlural(value, count, lang).replace(/#/g, String(vars?.count ?? count));
+  } else if (typeof value === 'number') {
+    text = String(value);
   } else {
-    text = value as string;
+    return '';
   }
   if (!text.includes('{')) return text;
   return text.replace(/\{(\w+)\}/g, (match, name: string) => {
@@ -52,7 +58,7 @@ export function formatMessage(value: MessageValue | undefined, vars?: MessageVar
 
 /** Nombres de `{variables}` de un valor (en todas sus formas si es plural). */
 export function messageVariables(value: MessageValue): string[] {
-  const texts = typeof value === 'string' ? [value] : Array.isArray(value) ? [] : Object.values(value).filter((v): v is string => typeof v === 'string');
+  const texts = typeof value === 'string' ? [value] : Array.isArray(value) || !value || typeof value !== 'object' ? [] : Object.values(value).filter((v): v is string => typeof v === 'string');
   const names = new Set<string>();
   for (const t of texts) for (const m of t.matchAll(/\{(\w+)\}/g)) names.add(m[1]);
   return [...names].sort();
